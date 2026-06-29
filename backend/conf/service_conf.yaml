@@ -58,7 +58,7 @@ user_default_llm:
     embedding_model:
       name: 'text-embedding-3-small'
       factory: 'OpenAI'
-      api_key: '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'
+      api_key: ''
       base_url: 'https://api.openai.com/v1'
 # postgres:
 #   name: 'rag_flow'

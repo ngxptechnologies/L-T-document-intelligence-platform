@@ -248,7 +248,7 @@ def init_settings():
         FACTORY_LLM_INFOS = []
 
     global API_KEY
-    API_KEY = llm_settings.get("api_key")
+    API_KEY = llm_settings.get("api_key") or os.getenv("OPENAI_API_KEY", "")
 
     global PARSERS
     PARSERS = llm_settings.get(
@@ -436,6 +436,16 @@ def _resolve_per_model_config(entry_dict, backup_factory, backup_api_key, backup
     m_factory = entry_dict.get("factory") or backup_factory or ""
     m_api_key = entry_dict.get("api_key") or backup_api_key or ""
     m_base_url = entry_dict.get("base_url") or backup_base_url or ""
+
+    # Fallback to environment variables if key is not defined in config
+    if not m_api_key:
+        f_lower = m_factory.lower()
+        if f_lower == "openai":
+            m_api_key = os.getenv("OPENAI_API_KEY", "")
+        elif f_lower == "groq":
+            m_api_key = os.getenv("GROQ_API_KEY", "")
+        elif f_lower == "gemini":
+            m_api_key = os.getenv("GEMINI_API_KEY", "")
 
     if name and "@" not in name and m_factory:
         name = f"{name}@{m_factory}"
