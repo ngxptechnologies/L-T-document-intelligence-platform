@@ -209,6 +209,19 @@ def get_model_config_from_provider_instance(tenant_id, model_type: str|enum.Enum
     model_obj = TenantModelService.get_by_provider_id_and_instance_id_and_model_type_and_model_name(provider_obj.id, instance_obj.id, model_type_val, pure_model_name)
 
     api_key, is_tool, api_key_payload = _decode_api_key_config(instance_obj.api_key)
+    
+    # Environment variable override: Always prioritize values from .env for key providers
+    prov_lower = provider_name.lower()
+    if prov_lower == "openai" and os.getenv("OPENAI_API_KEY"):
+        api_key = os.getenv("OPENAI_API_KEY")
+        api_key_payload = api_key
+    elif prov_lower == "groq" and os.getenv("GROQ_API_KEY"):
+        api_key = os.getenv("GROQ_API_KEY")
+        api_key_payload = api_key
+    elif prov_lower == "gemini" and os.getenv("GEMINI_API_KEY"):
+        api_key = os.getenv("GEMINI_API_KEY")
+        api_key_payload = api_key
+
     extra_fields = json.loads(instance_obj.extra) if instance_obj.extra else {}
 
     if model_obj:
@@ -265,6 +278,16 @@ def get_api_key(tenant_id: str, model_name: str):
 
     if not provider_name:
         raise LookupError("Provider name is required.")
+
+    # Environment variable override: Always prioritize values from .env for key providers
+    prov_lower = provider_name.lower()
+    if prov_lower == "openai" and os.getenv("OPENAI_API_KEY"):
+        return os.getenv("OPENAI_API_KEY")
+    elif prov_lower == "groq" and os.getenv("GROQ_API_KEY"):
+        return os.getenv("GROQ_API_KEY")
+    elif prov_lower == "gemini" and os.getenv("GEMINI_API_KEY"):
+        return os.getenv("GEMINI_API_KEY")
+
     provider_obj = TenantModelProviderService.get_by_tenant_id_and_provider_name(tenant_id, provider_name)
     if not provider_obj:
         raise LookupError(f"Provider {provider_name} not found.")
