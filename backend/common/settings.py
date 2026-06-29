@@ -15,6 +15,28 @@
 #
 import os
 import json
+from pathlib import Path
+
+def _load_env_file():
+    # Load .env file variables dynamically to override local shell/system variables
+    env_path = Path(__file__).resolve().parents[1] / ".env"
+    if not env_path.exists():
+        env_path = Path(__file__).resolve().parents[2] / ".env"
+    if env_path.exists():
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("=", 1)
+                if len(parts) == 2:
+                    key = parts[0].strip()
+                    val = parts[1].strip()
+                    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                        val = val[1:-1]
+                    os.environ[key] = val
+
+_load_env_file()
 import secrets
 import logging
 from datetime import date
