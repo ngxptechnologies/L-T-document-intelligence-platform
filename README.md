@@ -48,7 +48,7 @@ npm run dev
 ```
 
 App → http://localhost:5173
-Login → `admin` / `lt_admin_2024!` (change in `backend/.env`)
+Login → `admin` / `admin@123` (change in `backend/.env`)
 
 ---
 

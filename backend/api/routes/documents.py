@@ -106,6 +106,123 @@ def _get_doc(doc_id: str, project_id: str):
     return doc
 
 
+def _validate_embedding_provider(kb):
+    """Ensure the KB's embd_id is in the new @ format and registered in the provider registry.
+
+    If the KB still has the old ___ format, migrates it in-place before proceeding.
+    If the KB has an empty or unsupported embedding provider, auto-heals it using the configured active model.
+    """
+    import logging as _log
+    from api.db.services.knowledgebase_service import KnowledgebaseService
+    from api.core.config import settings
+    from rag.llm import EmbeddingModel
+
+    embd_id = str(getattr(kb, "embd_id", "") or "")
+
+    # Auto-migrate old ___ format → new @ format on the fly
+    if "___" in embd_id and "@" not in embd_id:
+        parts = embd_id.split("___")
+        if len(parts) == 2:
+            new_embd_id = f"{parts[0]}@default@{parts[1]}"
+            try:
+                KnowledgebaseService.update_by_id(str(kb.id), {"embd_id": new_embd_id})
+                embd_id = new_embd_id
+                _log.getLogger(__name__).info(f"Migrated KB {kb.id} embd_id: {parts[0]}___{parts[1]} → {new_embd_id}")
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Failed to migrate embedding ID: {e}")
+
+    # Parse provider name
+    parts = embd_id.split("@")
+    provider_name = parts[-1] if parts else ""
+
+    # Auto-heal: If the provider is completely missing or unsupported (e.g., BAAI),
+    # dynamically update the KB's embd_id to the configured active model from .env
+    if not embd_id or provider_name not in EmbeddingModel:
+        new_embd_id = settings.active_embedding_ragflow_id
+        try:
+            KnowledgebaseService.update_by_id(str(kb.id), {"embd_id": new_embd_id})
+            embd_id = new_embd_id
+            parts = embd_id.split("@")
+            provider_name = parts[-1]
+            _log.getLogger(__name__).warning(
+                f"KB {kb.id} had invalid/unsupported embedding model '{getattr(kb, 'embd_id', '')}'. "
+                f"Automatically updated/healed to active model: '{new_embd_id}'"
+            )
+        except Exception as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to update KB embedding ID to active configured model: {e}"
+            )
+
+    # Parse provider name (last @ segment)
+    parts = embd_id.split("@")
+    provider_name = parts[-1]
+
+    # Ensure provider is registered; register on-the-fly if missing
+    try:
+        from api.db.db_models import TenantModelProvider, TenantModelInstance, TenantModel
+        from api.core.config import settings
+        import uuid as _uuid
+
+        tenant_id = str(kb.tenant_id)
+
+        try:
+            prov = TenantModelProvider.get(
+                TenantModelProvider.tenant_id == tenant_id,
+                TenantModelProvider.provider_name == provider_name,
+            )
+            prov_id = prov.id
+        except TenantModelProvider.DoesNotExist:
+            prov_id = _uuid.uuid4().hex
+            TenantModelProvider.insert({
+                "id": prov_id,
+                "provider_name": provider_name,
+                "tenant_id": tenant_id,
+            }).execute()
+            _log.getLogger(__name__).info(f"Registered embedding provider '{provider_name}' on-the-fly")
+
+        try:
+            inst = TenantModelInstance.get(
+                TenantModelInstance.provider_id == prov_id,
+                TenantModelInstance.instance_name == "default",
+            )
+            inst_id = inst.id
+        except TenantModelInstance.DoesNotExist:
+            api_key = settings.OPENAI_API_KEY if provider_name == "OpenAI" else ""
+            inst_id = _uuid.uuid4().hex
+            TenantModelInstance.insert({
+                "id": inst_id,
+                "instance_name": "default",
+                "provider_id": prov_id,
+                "api_key": api_key,
+                "status": "active",
+                "extra": "{}",
+            }).execute()
+
+        model_name = parts[0] if len(parts) >= 2 else embd_id
+        exists = TenantModel.select().where(
+            TenantModel.provider_id == prov_id,
+            TenantModel.instance_id == inst_id,
+            TenantModel.model_type == "embedding",
+            TenantModel.model_name == model_name,
+        ).count()
+        if not exists:
+            TenantModel.insert({
+                "id": _uuid.uuid4().hex,
+                "model_name": model_name,
+                "provider_id": prov_id,
+                "instance_id": inst_id,
+                "model_type": "embedding",
+                "status": "active",
+                "extra": "{}",
+            }).execute()
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Could not register embedding provider: {e}")
+
+
 @router.post("/projects/{project_id}/documents", status_code=status.HTTP_201_CREATED)
 async def upload_document(
     project_id: str,
@@ -128,6 +245,10 @@ async def upload_document(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+    # Pre-validate embedding provider BEFORE touching storage or DB.
+    # If not configured, reject immediately with a clear error.
+    _validate_embedding_provider(kb)
+
     # Read file bytes (needed for MinIO upload)
     file_bytes = await file.read()
 
@@ -135,8 +256,8 @@ async def upload_document(
     final_name = file.filename
     final_bytes = file_bytes
     if suffix in CAD_EXTENSIONS:
-        # Write temp file, convert, read PDF bytes back
-        upload_dir = Path(os.getenv("UPLOAD_DIR", "./data/uploads")) / project_id
+        from api.core.config import settings as _s
+        upload_dir = Path(_s.STORAGE_PATH) / project_id
         upload_dir.mkdir(parents=True, exist_ok=True)
         temp_path = upload_dir / f"{uuid.uuid4().hex}_{file.filename}"
         temp_path.write_bytes(file_bytes)
@@ -151,7 +272,7 @@ async def upload_document(
         finally:
             temp_path.unlink(missing_ok=True)
 
-    # Upload to MinIO (RAGFlow's storage backend)
+    # Upload to storage
     doc_id = uuid.uuid4().hex
     minio_key = f"{doc_id}/{final_name}"
     try:
@@ -160,7 +281,7 @@ async def upload_document(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Storage upload failed: {e}")
 
-    # Save document record to DB
+    # Save document record to DB — rollback storage on failure
     try:
         from api.db.services.document_service import DocumentService
         effective_parser = parser_id if parser_id and parser_id not in ("", "string") else getattr(kb, "parser_id", "naive")
@@ -181,6 +302,12 @@ async def upload_document(
         _enqueue_parse(doc_id, project_id)
         return _fmt_doc(doc)
     except Exception as e:
+        # DB save failed — remove the already-uploaded file from storage so nothing is orphaned
+        try:
+            from common import settings as _settings
+            _settings.STORAGE_IMPL.rm(project_id, minio_key)
+        except Exception:
+            pass
         raise HTTPException(status_code=500, detail=str(e))
 
 

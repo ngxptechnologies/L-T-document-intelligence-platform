@@ -67,6 +67,13 @@ def init_database():
     # Ensure the default tenant exists (required for document→knowledgebase→tenant JOIN)
     _ensure_default_tenant(db_models)
 
+    # Register embedding (and rerank) provider in tenant model registry
+    # so the refactored task executor can resolve the model at parse time
+    _ensure_model_providers(db_models)
+
+    # Migrate any existing KBs that still have the old embd_id format (model___factory)
+    _migrate_embd_id_format()
+
 
 def _ensure_default_tenant(db_models):
     """Create the 'default' tenant row if it doesn't exist."""
@@ -89,3 +96,139 @@ def _ensure_default_tenant(db_models):
             logger.info("Default tenant created")
     except Exception as e:
         logger.warning(f"Could not create default tenant: {e}")
+
+
+def _ensure_model_providers(db_models):
+    """Register embedding and rerank models in tenant model registry.
+
+    The refactored task executor resolves models via:
+      TenantModelProvider → TenantModelInstance → TenantModel
+    using embd_id format:  model_name@instance_name@provider_name
+    """
+    import uuid
+    from api.core.config import settings
+
+    try:
+        from api.db.db_models import TenantModelProvider, TenantModelInstance, TenantModel
+
+        providers_to_register = []
+
+        # Embedding provider
+        embd_factory = settings.active_embedding_factory
+        embd_model = settings.active_embedding_model
+        embd_api_key = settings.OPENAI_API_KEY if embd_factory == "OpenAI" else ""
+        providers_to_register.append({
+            "provider_name": embd_factory,
+            "model_name": embd_model,
+            "model_type": "embedding",
+            "api_key": embd_api_key,
+        })
+
+        # Rerank provider (if enabled)
+        rerank_factory = settings.active_rerank_factory
+        rerank_model = settings.active_rerank_model
+        if rerank_factory and rerank_model:
+            providers_to_register.append({
+                "provider_name": rerank_factory,
+                "model_name": rerank_model,
+                "model_type": "rerank",
+                "api_key": "",
+            })
+
+        for entry in providers_to_register:
+            pname = entry["provider_name"]
+            # Find or create provider row
+            try:
+                prov = TenantModelProvider.get(
+                    TenantModelProvider.tenant_id == "default",
+                    TenantModelProvider.provider_name == pname,
+                )
+                prov_id = prov.id
+            except TenantModelProvider.DoesNotExist:
+                prov_id = uuid.uuid4().hex
+                TenantModelProvider.insert({
+                    "id": prov_id,
+                    "provider_name": pname,
+                    "tenant_id": "default",
+                }).execute()
+
+            # Find or create instance row (always named "default")
+            try:
+                inst = TenantModelInstance.get(
+                    TenantModelInstance.provider_id == prov_id,
+                    TenantModelInstance.instance_name == "default",
+                )
+                inst_id = inst.id
+            except TenantModelInstance.DoesNotExist:
+                inst_id = uuid.uuid4().hex
+                TenantModelInstance.insert({
+                    "id": inst_id,
+                    "instance_name": "default",
+                    "provider_id": prov_id,
+                    "api_key": entry["api_key"],
+                    "status": "active",
+                    "extra": "{}",
+                }).execute()
+
+            # Find or create model row
+            exists = TenantModel.select().where(
+                TenantModel.provider_id == prov_id,
+                TenantModel.instance_id == inst_id,
+                TenantModel.model_type == entry["model_type"],
+                TenantModel.model_name == entry["model_name"],
+            ).count()
+            if not exists:
+                TenantModel.insert({
+                    "id": uuid.uuid4().hex,
+                    "model_name": entry["model_name"],
+                    "provider_id": prov_id,
+                    "instance_id": inst_id,
+                    "model_type": entry["model_type"],
+                    "status": "active",
+                    "extra": "{}",
+                }).execute()
+
+        logger.info(f"Model providers registered: {[p['provider_name'] + '/' + p['model_name'] for p in providers_to_register]}")
+    except Exception as e:
+        logger.warning(f"Could not register model providers: {e}")
+
+
+def _migrate_embd_id_format():
+    """Migrate existing KB rows from old embd_id format (model___factory)
+    to new format (model@default@factory) required by the refactored task executor.
+    Additionally, auto-heals any KB using an unsupported embedding model factory (e.g. BAAI)
+    to the active embedding model configured in the .env settings.
+    """
+    try:
+        from api.db.services.knowledgebase_service import KnowledgebaseService
+        from api.core.config import settings
+        from rag.llm import EmbeddingModel
+
+        kbs = KnowledgebaseService.query(status="1")
+        migrated = 0
+        healed = 0
+        for kb in kbs:
+            embd_id = str(getattr(kb, "embd_id", "") or "")
+            # Old format uses ___ separator, new format uses @
+            if "___" in embd_id and "@" not in embd_id:
+                parts = embd_id.split("___")
+                if len(parts) == 2:
+                    embd_id = f"{parts[0]}@default@{parts[1]}"
+                    KnowledgebaseService.update_by_id(str(kb.id), {"embd_id": embd_id})
+                    migrated += 1
+
+            # Parse provider name and validate factory
+            parts = embd_id.split("@")
+            provider_name = parts[-1] if parts else ""
+            if not embd_id or provider_name not in EmbeddingModel:
+                new_embd = settings.active_embedding_ragflow_id
+                KnowledgebaseService.update_by_id(str(kb.id), {"embd_id": new_embd})
+                healed += 1
+                logger.info(f"Healed KB {kb.id} embd_id: '{embd_id}' -> '{new_embd}'")
+
+        if migrated:
+            logger.info(f"Migrated {migrated} KB(s) embd_id to new @ format")
+        if healed:
+            logger.info(f"Healed {healed} KB(s) embd_id with unsupported factories to active embedding model")
+    except Exception as e:
+        logger.warning(f"Could not migrate/heal embd_id format: {e}")

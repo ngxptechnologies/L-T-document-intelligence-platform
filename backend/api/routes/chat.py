@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from api.core.config import settings
 from api.core.deps import AuthUser
 
 router = APIRouter()
@@ -89,11 +90,14 @@ async def create_session(req: CreateSessionRequest, user: AuthUser):
         )
 
         # Resolve tenant's rerank model if available
-        _rerank_id = ""
+        # Resolve rerank model: prefer tenant DB setting, fall back to .env RERANK_PROVIDER
+        _rerank_id = settings.active_rerank_ragflow_id  # default from .env
         try:
             from api.db.services.user_service import TenantService
             _, tenant = TenantService.get_by_id(user.tenant_id)
-            _rerank_id = str(getattr(tenant, "rerank_id", "") or "")
+            tenant_rerank = str(getattr(tenant, "rerank_id", "") or "")
+            if tenant_rerank:
+                _rerank_id = tenant_rerank  # RAGFlow UI setting takes priority
         except Exception:
             pass
 
@@ -229,13 +233,29 @@ async def _stream_chat(session_id: str, message: str, user_id: str) -> AsyncGene
             _, tenant = TenantService.get_by_id(tenant_id)
             llm_id = str(getattr(tenant, "llm_id", "") or "")
 
-        # Build search_config from dialog settings so top_k, weights, etc. are honoured
-        prompt_cfg = getattr(dialog, "prompt_config", {}) or {}
+        # Build search_config — validate rerank_id against registered providers first;
+        # fall back to no reranking if the provider isn't available in this RAGFlow build.
+        rerank_id = getattr(dialog, "rerank_id", "") or ""
+        if rerank_id:
+            try:
+                from api.db.db_models import TenantModelProvider
+                parts = rerank_id.split("@")
+                rerank_factory = parts[-1] if len(parts) >= 2 else ""
+                if rerank_factory:
+                    exists = TenantModelProvider.select().where(
+                        TenantModelProvider.tenant_id == tenant_id,
+                        TenantModelProvider.provider_name == rerank_factory,
+                    ).count()
+                    if not exists:
+                        rerank_id = ""
+            except Exception:
+                rerank_id = ""
+
         search_config = {
             "top_k": getattr(dialog, "top_n", 10),
             "similarity_threshold": getattr(dialog, "similarity_threshold", 0.2),
             "vector_similarity_weight": getattr(dialog, "vector_similarity_weight", 0.5),
-            "rerank_id": getattr(dialog, "rerank_id", "") or "",
+            "rerank_id": rerank_id,
             "chat_id": llm_id or None,
             "kb_ids": kb_ids,
         }

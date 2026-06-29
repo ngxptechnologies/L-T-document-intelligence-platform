@@ -8,6 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
+from api.core.config import settings
 from api.core.deps import AuthUser
 
 router = APIRouter()
@@ -62,10 +63,10 @@ async def create_project(req: CreateProjectRequest, user: AuthUser):
             "description": req.description,
             "language": req.language,
             "parser_id": req.parser_id,
-            "parser_config": {"chunk_token_num": req.chunk_size, "delimiter": "\n!?;。！？"},
+            "parser_config": {"chunk_token_num": req.chunk_size, "delimiter": "\n!?;。！？", "overlapped_percent": 15},
             "similarity_threshold": req.similarity_threshold,
             "vector_similarity_weight": req.vector_similarity_weight,
-            "embd_id": "",
+            "embd_id": settings.active_embedding_ragflow_id,
             "permission": "team",
             "status": "1",
         })

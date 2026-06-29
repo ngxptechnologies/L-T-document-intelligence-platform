@@ -6,6 +6,7 @@ import time
 
 from fastapi import APIRouter, HTTPException
 
+from api.core.config import settings
 from api.core.deps import AdminUser, AuthUser
 
 router = APIRouter()
@@ -36,17 +37,23 @@ async def system_status(user: AuthUser):
 @router.get("/system/info")
 async def system_info(user: AdminUser):
     """Detailed system info for admins."""
+    try:
+        import common.settings as _cs
+        ragflow_embd = getattr(_cs, "EMBEDDING_MDL", "") or "not configured"
+        ragflow_rerank = getattr(_cs, "RERANK_MDL", "") or "not configured"
+    except Exception:
+        ragflow_embd = ragflow_rerank = "unknown"
     return {
-        "app_name": "L&T Files Assistant",
-        "version": os.getenv("APP_VERSION", "1.0.0"),
-        "environment": os.getenv("APP_ENV", "development"),
-        "db_type": os.getenv("DB_TYPE", "sqlite"),
-        "llm_provider": os.getenv("LLM_PROVIDER", "local"),
-        "doc_engine": os.getenv("DOC_ENGINE", "elasticsearch"),
-        "embedding_model": os.getenv("EMBEDDING_MODEL", "BAAI/bge-large-zh-v1.5"),
-        "rerank_model": os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3"),
-        "upload_dir": os.getenv("UPLOAD_DIR", "./data/uploads"),
-        "deepdoc_url": os.getenv("DEEPDOC_URL", "http://localhost:8124"),
+        "app_name": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+        "environment": settings.APP_ENV,
+        "db_type": settings.DB_TYPE,
+        "llm_provider": settings.LLM_PROVIDER,
+        "llm_model": settings.active_llm_model,
+        "doc_engine": settings.DOC_ENGINE,
+        "ragflow_embedding_model": ragflow_embd,
+        "ragflow_rerank_model": ragflow_rerank,
+        "max_upload_mb": settings.MAX_UPLOAD_SIZE_MB,
     }
 
 
@@ -86,7 +93,9 @@ async def reindex_project(project_id: str, user: AdminUser):
             raise HTTPException(status_code=404, detail="Project not found")
 
         docs = DocumentService.query(kb_id=project_id, status="1")
-        r = redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
+        _pw = settings.REDIS_PASSWORD
+        _auth = f":{_pw}@" if _pw else ""
+        r = redis.from_url(f"redis://{_auth}{settings.REDIS_HOST}:{settings.REDIS_PORT}/{settings.REDIS_DB}")
         count = 0
         for d in docs:
             r.xadd("te.0.common", {"doc_id": str(d.id), "kb_id": project_id, "action": "parse"})
@@ -103,15 +112,16 @@ def _check_db() -> dict:
     try:
         from api.db import db_models
         db_models.DB.execute_sql("SELECT 1")
-        return {"status": "ok", "type": os.getenv("DB_TYPE", "sqlite")}
+        return {"status": "ok", "type": settings.DB_TYPE}
     except Exception as e:
         return {"status": "error", "error": str(e)}
 
 
 def _check_es() -> dict:
     try:
-        from rag.utils.es_conn import ELASTICSEARCH
-        info = ELASTICSEARCH.info()
+        import requests
+        resp = requests.get(settings.ES_HOST, timeout=3)
+        info = resp.json()
         return {"status": "ok", "version": info["version"]["number"]}
     except Exception as e:
         return {"status": "error", "error": str(e)}
@@ -120,7 +130,10 @@ def _check_es() -> dict:
 def _check_redis() -> dict:
     try:
         import redis
-        r = redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
+        password = settings.REDIS_PASSWORD
+        auth = f":{password}@" if password else ""
+        url = f"redis://{auth}{settings.REDIS_HOST}:{settings.REDIS_PORT}/{settings.REDIS_DB}"
+        r = redis.from_url(url)
         r.ping()
         return {"status": "ok"}
     except Exception as e:
@@ -128,16 +141,13 @@ def _check_redis() -> dict:
 
 
 def _check_llm() -> dict:
-    provider = os.getenv("LLM_PROVIDER", "local").lower()
-    configured = True
-    if provider == "openai" and not os.getenv("OPENAI_API_KEY"):
-        configured = False
-    elif provider == "groq" and not os.getenv("GROQ_API_KEY"):
-        configured = False
-    elif provider == "gemini" and not os.getenv("GEMINI_API_KEY"):
-        configured = False
+    provider = settings.LLM_PROVIDER.lower()
+    configured = bool(settings.active_llm_api_key)
+    if provider == "local":
+        configured = True  # Ollama has no API key
     return {
         "status": "ok" if configured else "warning",
         "provider": provider,
+        "model": settings.active_llm_model,
         "configured": configured,
     }

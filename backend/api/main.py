@@ -22,10 +22,14 @@ logger = logging.getLogger("lt_assistant")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    rerank_display = settings.active_rerank_ragflow_id or "disabled"
     logger.info("=" * 60)
     logger.info(f"  {settings.APP_NAME} v{settings.APP_VERSION}")
-    logger.info(f"  ENV: {settings.APP_ENV} | LLM: {settings.LLM_PROVIDER}")
-    logger.info(f"  DB:  {settings.DB_TYPE}  | DOC ENGINE: {settings.DOC_ENGINE}")
+    logger.info(f"  ENV:       {settings.APP_ENV}")
+    logger.info(f"  LLM:       {settings.LLM_PROVIDER} / {settings.active_llm_model}")
+    logger.info(f"  Embedding: {settings.EMBEDDING_PROVIDER} / {settings.active_embedding_model}")
+    logger.info(f"  Reranking: {rerank_display}")
+    logger.info(f"  DB:        {settings.DB_TYPE}  | DOC ENGINE: {settings.DOC_ENGINE}")
     logger.info("=" * 60)
 
     # Ensure data directories exist

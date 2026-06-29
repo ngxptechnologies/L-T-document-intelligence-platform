@@ -85,7 +85,7 @@ export default function LoginPage() {
           </form>
 
           <p className="text-xs text-gray-400 text-center mt-6">
-            Default: admin / lt_admin_2024! (change in .env)
+            Default: admin / admin@123 (change in .env)
           </p>
         </div>
       </div>

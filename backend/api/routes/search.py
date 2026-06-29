@@ -127,7 +127,7 @@ async def list_chunks(
         if not kb or str(kb.tenant_id) != user.tenant_id:
             raise HTTPException(status_code=404, detail="Project not found")
 
-        from rag.utils.es_conn import ELASTICSEARCH
+        import requests as _req
         query = {"term": {"kb_id": project_id}}
         if doc_id:
             query = {"bool": {"must": [query, {"term": {"doc_id": doc_id}}]}}
@@ -138,7 +138,12 @@ async def list_chunks(
             "size": page_size,
             "_source": ["chunk_id", "doc_id", "docnm_kwd", "content_with_weight", "page_num_int"],
         }
-        res = ELASTICSEARCH.search(index=f"ragflow_{project_id}", body=body)
+        from api.core.config import settings as _s
+        es_resp = _req.post(
+            f"{_s.ES_HOST}/ragflow_{project_id}/_search",
+            json=body, timeout=10,
+        )
+        res = es_resp.json()
         hits = res.get("hits", {})
         chunks = [
             {

@@ -59,14 +59,23 @@ class Settings(BaseSettings):
     OLLAMA_MODEL: str = "llama3.2"
 
     # ── Embedding ────────────────────────────────────────
-    EMBEDDING_PROVIDER: str = "openai"   # openai | local
+    # EMBEDDING_PROVIDER: openai | bge | local
+    #   openai → text-embedding-3-small via OpenAI API (paid)
+    #   bge    → BAAI/bge-m3 via BAAI API (free)
+    #   local  → BAAI/bge-m3 via Ollama (free, runs on your machine)
+    EMBEDDING_PROVIDER: str = "openai"
     OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
-    LOCAL_EMBEDDING_MODEL: str = "bge-m3"
+    BGE_EMBEDDING_MODEL: str = "BAAI/bge-m3"
+    LOCAL_EMBEDDING_MODEL: str = "BAAI/bge-m3"
 
     # ── Reranking ────────────────────────────────────────
-    RERANK_PROVIDER: str = ""            # jina | cohere | bge | "" (disabled)
-    RERANK_API_KEY: str = ""
-    RERANK_MODEL: str = ""
+    # RERANK_PROVIDER: bge | local | "" (disabled)
+    #   bge   → BAAI/bge-reranker-v2-m3 via BAAI API (free, no API key needed)
+    #   local → BAAI/bge-reranker-v2-m3 via Ollama (free, runs on your machine)
+    #   ""    → reranking disabled
+    RERANK_PROVIDER: str = ""
+    BGE_RERANK_MODEL: str = "BAAI/bge-reranker-v2-m3"
+    LOCAL_RERANK_MODEL: str = "BAAI/bge-reranker-v2-m3"
 
     # ── Search Engine ────────────────────────────────────
     DOC_ENGINE: str = "elasticsearch"    # elasticsearch | infinity
@@ -97,6 +106,52 @@ class Settings(BaseSettings):
 
     # ── CORS ─────────────────────────────────────────────
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
+
+    @property
+    def active_embedding_model(self) -> str:
+        p = self.EMBEDDING_PROVIDER.lower()
+        if p == "openai":
+            return self.OPENAI_EMBEDDING_MODEL
+        if p == "local":
+            return self.LOCAL_EMBEDDING_MODEL   # e.g. nomic-embed-text pulled in Ollama
+        return self.OPENAI_EMBEDDING_MODEL
+
+    @property
+    def active_embedding_factory(self) -> str:
+        # Only factories supported by this RAGFlow build:
+        # OpenAI, Ollama, HuggingFace, SILICONFLOW, Jina, ...
+        # BAAI is NOT a supported factory — use Ollama for local BGE models.
+        p = self.EMBEDDING_PROVIDER.lower()
+        if p == "openai":
+            return "OpenAI"
+        if p == "local":
+            return "Ollama"
+        return "OpenAI"
+
+    @property
+    def active_embedding_ragflow_id(self) -> str:
+        return f"{self.active_embedding_model}@default@{self.active_embedding_factory}"
+
+    @property
+    def active_rerank_model(self) -> str:
+        # Reranking only supported via Ollama in this RAGFlow build (BAAI factory unsupported).
+        p = self.RERANK_PROVIDER.lower()
+        if p == "local":
+            return self.LOCAL_RERANK_MODEL
+        return ""
+
+    @property
+    def active_rerank_factory(self) -> str:
+        p = self.RERANK_PROVIDER.lower()
+        if p == "local":
+            return "Ollama"
+        return ""
+
+    @property
+    def active_rerank_ragflow_id(self) -> str:
+        if not self.active_rerank_model:
+            return ""
+        return f"{self.active_rerank_model}@default@{self.active_rerank_factory}"
 
     @property
     def cors_origins_list(self) -> list[str]:
