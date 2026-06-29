@@ -245,3 +245,57 @@ bin/*
 # Parser test fixtures and python tools
 internal/deepdoc/parser/pdf/testdata/
 internal/deepdoc/parser/pdf/tools-py/
+
+# ── L&T Files Assistant — added entries ──────────────────────────────────────
+
+# Backend: secrets and runtime data
+backend/.env
+backend/data/
+backend/data/uploads/
+backend/data/logs/
+backend/data/reports/
+backend/data/lt_assistant.db
+
+# Backend: Python artifacts
+backend/__pycache__/
+backend/**/__pycache__/
+backend/*.egg-info/
+backend/.venv/
+backend/venv/
+
+# Frontend: dependencies and build output
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Frontend: local env overrides (keep .env.example committed)
+frontend/.env.local
+frontend/.env.*.local
+
+# Docker: runtime volumes and generated data
+backend/docker/ragflow-logs/
+backend/docker/data/
+backend/docker/nginx/logs/
+
+# Uploaded files and user-generated content
+data/
+uploads/
+*.db
+*.db-shm
+*.db-wal
+
+# Temp reports generated on disk
+*.docx
+*.pdf
+
+# Model weights / HuggingFace cache (large binary files)
+backend/rag/res/deepdoc/
+*.bin
+*.safetensors
+*.gguf
+
+# OS / editor
+Thumbs.db
+*.swp
+*.swo
+

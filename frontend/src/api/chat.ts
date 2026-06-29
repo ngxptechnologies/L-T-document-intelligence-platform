@@ -1,0 +1,75 @@
+import { api } from './client'
+import { useAuthStore } from '@/store/auth'
+
+export interface ChatSession {
+  id: string
+  title: string
+  project_id: string
+  message_count: number
+  created_at: string
+}
+
+export interface Message {
+  role: 'user' | 'assistant'
+  content: string
+  reference?: Array<{ docnm_kwd: string; similarity: number }>
+}
+
+export const chatApi = {
+  createSession: (projectId: string, title?: string) =>
+    api.post<ChatSession>('/chat/sessions', { project_id: projectId, title }).then((r) => r.data),
+
+  listSessions: (projectId?: string) =>
+    api.get<ChatSession[]>('/chat/sessions', { params: { project_id: projectId } }).then((r) => r.data),
+
+  getSession: (sessionId: string) =>
+    api.get<ChatSession & { messages: Message[] }>(`/chat/sessions/${sessionId}`).then((r) => r.data),
+
+  deleteSession: (sessionId: string) =>
+    api.delete(`/chat/sessions/${sessionId}`),
+
+  streamMessage: (sessionId: string, message: string, onDelta: (text: string) => void, onDone: (full: string, refs: unknown[]) => void, onError: (msg: string) => void) => {
+    const token = useAuthStore.getState().token
+    const url = `/api/v1/chat/sessions/${sessionId}/messages`
+    const ctrl = new AbortController()
+
+    fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ message, stream: true }),
+      signal: ctrl.signal,
+    }).then(async (res) => {
+      if (!res.ok) { onError(`HTTP ${res.status}`); return }
+      const reader = res.body!.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() ?? ''
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue
+          const data = line.slice(6).trim()
+          if (data === '[DONE]') continue
+          try {
+            const payload = JSON.parse(data)
+            if (payload.type === 'delta') onDelta(payload.content)
+            if (payload.type === 'done') onDone(payload.content, payload.references ?? [])
+            if (payload.type === 'error') onError(payload.content)
+          } catch { /* ignore parse errors */ }
+        }
+      }
+    }).catch((e) => { if (e.name !== 'AbortError') onError(String(e)) })
+
+    return () => ctrl.abort()
+  },
+
+  downloadReport: (sessionId: string, format: 'docx' | 'pdf' = 'docx') => {
+    window.location.href = `/api/v1/reports/session/${sessionId}?format=${format}`
+  },
+}

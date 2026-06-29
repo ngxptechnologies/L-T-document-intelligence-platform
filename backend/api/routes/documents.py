@@ -1,0 +1,272 @@
+"""
+Document management with auto DWG→PDF conversion on upload.
+Uses RAGFlow's task pipeline via Redis Streams.
+"""
+import os
+import uuid
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
+
+from api.core.deps import AuthUser
+
+router = APIRouter()
+
+
+ALLOWED_EXTENSIONS = {
+    ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt",
+    ".txt", ".md", ".csv", ".html", ".htm", ".json", ".xml",
+    ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tiff",
+    ".dwg", ".dxf",  # CAD — auto-converted to PDF
+}
+
+CAD_EXTENSIONS = {".dwg", ".dxf"}
+
+
+def _convert_cad_to_pdf(file_path: str) -> str:
+    """Convert DWG/DXF to PDF using LibreOffice headless. Returns new PDF path."""
+    import subprocess
+    out_dir = str(Path(file_path).parent)
+    try:
+        result = subprocess.run(
+            ["libreoffice", "--headless", "--convert-to", "pdf", "--outdir", out_dir, file_path],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"LibreOffice conversion failed: {result.stderr}")
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=500,
+            detail="LibreOffice not installed. Install it to support CAD file conversion.",
+        )
+    pdf_path = str(Path(file_path).with_suffix(".pdf"))
+    if not Path(pdf_path).exists():
+        raise RuntimeError("LibreOffice ran but PDF not produced")
+    return pdf_path
+
+
+def _enqueue_parse(doc_id: str, kb_id: str):
+    """Queue document for parsing via RAGFlow's task_service."""
+    try:
+        import json as _json
+        from api.db.services.document_service import DocumentService
+        from api.db.services.knowledgebase_service import KnowledgebaseService
+        ok, doc_obj = DocumentService.get_by_id(doc_id)
+        if not ok or not doc_obj:
+            return
+        ok, kb = KnowledgebaseService.get_by_id(kb_id)
+        if not ok or not kb:
+            return
+        doc_dict = dict(doc_obj.__data__)
+        # Peewee __data__ returns JSONField values as raw strings — deserialize them
+        if isinstance(doc_dict.get("parser_config"), str):
+            try:
+                doc_dict["parser_config"] = _json.loads(doc_dict["parser_config"])
+            except Exception:
+                doc_dict["parser_config"] = {}
+        DocumentService.run(tenant_id=str(kb.tenant_id), doc=doc_dict, kb_table_num_map={})
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning(f"Failed to queue parse task for {doc_id}: {e}")
+
+
+def _fmt_doc(d) -> dict:
+    return {
+        "id": str(d.id),
+        "name": d.name,
+        "kb_id": str(d.kb_id),
+        "size": getattr(d, "size", 0),
+        "type": getattr(d, "type", ""),
+        "status": getattr(d, "run", "pending"),
+        "chunk_count": getattr(d, "chunk_num", 0),
+        "token_count": getattr(d, "token_num", 0),
+        "progress": float(getattr(d, "progress", 0)),
+        "message": getattr(d, "progress_msg", ""),
+        "created_at": str(getattr(d, "create_time", "")),
+    }
+
+
+def _get_kb(project_id: str, user: AuthUser):
+    """Helper: fetch KB and verify ownership. Returns kb object."""
+    from api.db.services.knowledgebase_service import KnowledgebaseService
+    ok, kb = KnowledgebaseService.get_by_id(project_id)
+    if not ok or not kb or str(kb.tenant_id) != user.tenant_id:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return kb
+
+
+def _get_doc(doc_id: str, project_id: str):
+    """Helper: fetch document and verify it belongs to project. Returns doc object."""
+    from api.db.services.document_service import DocumentService
+    ok, doc = DocumentService.get_by_id(doc_id)
+    if not ok or not doc or str(doc.kb_id) != project_id:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return doc
+
+
+@router.post("/projects/{project_id}/documents", status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    project_id: str,
+    file: UploadFile = File(...),
+    parser_id: Optional[str] = Form(None),
+    user: AuthUser = None,
+):
+    """Upload a file. DWG/DXF files are auto-converted to PDF before processing."""
+    if user is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    suffix = Path(file.filename).suffix.lower()
+    if suffix not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: {suffix}")
+
+    try:
+        kb = _get_kb(project_id, user)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    # Read file bytes (needed for MinIO upload)
+    file_bytes = await file.read()
+
+    # Auto-convert CAD files
+    final_name = file.filename
+    final_bytes = file_bytes
+    if suffix in CAD_EXTENSIONS:
+        # Write temp file, convert, read PDF bytes back
+        upload_dir = Path(os.getenv("UPLOAD_DIR", "./data/uploads")) / project_id
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        temp_path = upload_dir / f"{uuid.uuid4().hex}_{file.filename}"
+        temp_path.write_bytes(file_bytes)
+        try:
+            pdf_path = _convert_cad_to_pdf(str(temp_path))
+            final_bytes = Path(pdf_path).read_bytes()
+            final_name = Path(file.filename).with_suffix(".pdf").name
+            Path(pdf_path).unlink(missing_ok=True)
+        except Exception as e:
+            temp_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"CAD conversion failed: {e}")
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    # Upload to MinIO (RAGFlow's storage backend)
+    doc_id = uuid.uuid4().hex
+    minio_key = f"{doc_id}/{final_name}"
+    try:
+        from common import settings as _settings
+        _settings.STORAGE_IMPL.put(project_id, minio_key, final_bytes)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Storage upload failed: {e}")
+
+    # Save document record to DB
+    try:
+        from api.db.services.document_service import DocumentService
+        effective_parser = parser_id if parser_id and parser_id not in ("", "string") else getattr(kb, "parser_id", "naive")
+        DocumentService.save(**{
+            "id": doc_id,
+            "kb_id": project_id,
+            "created_by": user.id,
+            "name": final_name,
+            "location": minio_key,
+            "size": len(final_bytes),
+            "type": Path(final_name).suffix.lstrip("."),
+            "parser_id": effective_parser,
+            "parser_config": getattr(kb, "parser_config", {}),
+            "run": "0",
+            "status": "1",
+        })
+        ok, doc = DocumentService.get_by_id(doc_id)
+        _enqueue_parse(doc_id, project_id)
+        return _fmt_doc(doc)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/projects/{project_id}/documents")
+async def list_documents(project_id: str, user: AuthUser):
+    try:
+        from api.db.services.document_service import DocumentService
+        _get_kb(project_id, user)
+        docs = DocumentService.query(kb_id=project_id, status="1")
+        return [_fmt_doc(d) for d in docs]
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/projects/{project_id}/documents/{doc_id}")
+async def get_document(project_id: str, doc_id: str, user: AuthUser):
+    try:
+        doc = _get_doc(doc_id, project_id)
+        return _fmt_doc(doc)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/projects/{project_id}/documents/{doc_id}/status")
+async def document_status(project_id: str, doc_id: str, user: AuthUser):
+    try:
+        doc = _get_doc(doc_id, project_id)
+        return {
+            "id": doc_id,
+            "status": getattr(doc, "run", "pending"),
+            "progress": float(getattr(doc, "progress", 0)),
+            "message": getattr(doc, "progress_msg", ""),
+            "chunk_count": getattr(doc, "chunk_num", 0),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/projects/{project_id}/documents/{doc_id}/reparse")
+async def reparse_document(project_id: str, doc_id: str, user: AuthUser):
+    try:
+        doc = _get_doc(doc_id, project_id)
+        from api.db.services.document_service import DocumentService
+        DocumentService.update_by_id(doc_id, {"run": "0", "progress": 0, "progress_msg": ""})
+        _enqueue_parse(doc_id, project_id)
+        return {"message": "Re-parse queued"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/projects/{project_id}/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_document(project_id: str, doc_id: str, user: AuthUser):
+    try:
+        _get_doc(doc_id, project_id)
+        from api.db.services.document_service import DocumentService
+        DocumentService.update_by_id(doc_id, {"status": "0"})
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/projects/{project_id}/documents/{doc_id}/download")
+async def download_document(project_id: str, doc_id: str, user: AuthUser):
+    try:
+        import tempfile
+        import common.settings as _cs
+        doc = _get_doc(doc_id, project_id)
+        location = getattr(doc, "location", "")
+        if not location:
+            raise HTTPException(status_code=404, detail="File location not recorded")
+        # location is a MinIO/storage object key — fetch via storage backend
+        file_bytes = _cs.STORAGE_IMPL.get(project_id, location)
+        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=Path(doc.name).suffix)
+        tmp.write(file_bytes)
+        tmp.close()
+        return FileResponse(tmp.name, filename=doc.name, background=None)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

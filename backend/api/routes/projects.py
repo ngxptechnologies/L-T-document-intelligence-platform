@@ -1,0 +1,159 @@
+"""
+Projects = RAGFlow Knowledge Bases.
+Each project is an isolated document collection with its own search index.
+"""
+import uuid
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel
+
+from api.core.deps import AuthUser
+
+router = APIRouter()
+
+
+class CreateProjectRequest(BaseModel):
+    name: str
+    description: Optional[str] = ""
+    language: str = "English"
+    parser_id: str = "naive"        # naive | laws | manual | qa | table | paper
+    chunk_size: int = 512
+    similarity_threshold: float = 0.2
+    vector_similarity_weight: float = 0.3
+
+
+class UpdateProjectRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    parser_id: Optional[str] = None
+    chunk_size: Optional[int] = None
+    similarity_threshold: Optional[float] = None
+    vector_similarity_weight: Optional[float] = None
+
+
+def _fmt_project(kb) -> dict:
+    return {
+        "id": str(kb.id),
+        "name": kb.name,
+        "description": getattr(kb, "description", ""),
+        "language": getattr(kb, "language", "English"),
+        "parser_id": kb.parser_id,
+        "doc_count": getattr(kb, "doc_num", 0),
+        "chunk_count": getattr(kb, "chunk_num", 0),
+        "token_count": getattr(kb, "token_num", 0),
+        "similarity_threshold": getattr(kb, "similarity_threshold", 0.2),
+        "vector_similarity_weight": getattr(kb, "vector_similarity_weight", 0.3),
+        "created_at": str(getattr(kb, "create_time", "")),
+        "updated_at": str(getattr(kb, "update_time", "")),
+    }
+
+
+@router.post("/projects", status_code=status.HTTP_201_CREATED)
+async def create_project(req: CreateProjectRequest, user: AuthUser):
+    try:
+        from api.db.services.knowledgebase_service import KnowledgebaseService
+        kb_id = str(uuid.uuid4()).replace("-", "")
+        KnowledgebaseService.save(**{
+            "id": kb_id,
+            "tenant_id": user.tenant_id,
+            "created_by": user.id,
+            "name": req.name,
+            "description": req.description,
+            "language": req.language,
+            "parser_id": req.parser_id,
+            "parser_config": {"chunk_token_num": req.chunk_size, "delimiter": "\n!?;。！？"},
+            "similarity_threshold": req.similarity_threshold,
+            "vector_similarity_weight": req.vector_similarity_weight,
+            "embd_id": "",
+            "permission": "team",
+            "status": "1",
+        })
+        ok, kb = KnowledgebaseService.get_by_id(kb_id)
+        return _fmt_project(kb)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/projects")
+async def list_projects(user: AuthUser):
+    try:
+        from api.db.services.knowledgebase_service import KnowledgebaseService
+        kbs = KnowledgebaseService.query(tenant_id=user.tenant_id, status="1")
+        return [_fmt_project(kb) for kb in kbs]
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/projects/{project_id}")
+async def get_project(project_id: str, user: AuthUser):
+    try:
+        from api.db.services.knowledgebase_service import KnowledgebaseService
+        ok, kb = KnowledgebaseService.get_by_id(project_id)
+        if not ok or not kb or str(kb.tenant_id) != user.tenant_id:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return _fmt_project(kb)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/projects/{project_id}")
+async def update_project(project_id: str, req: UpdateProjectRequest, user: AuthUser):
+    try:
+        from api.db.services.knowledgebase_service import KnowledgebaseService
+        ok, kb = KnowledgebaseService.get_by_id(project_id)
+        if not ok or not kb or str(kb.tenant_id) != user.tenant_id:
+            raise HTTPException(status_code=404, detail="Project not found")
+        updates = req.model_dump(exclude_none=True)
+        if "chunk_size" in updates:
+            parser_cfg = getattr(kb, "parser_config", {}) or {}
+            parser_cfg["chunk_token_num"] = updates.pop("chunk_size")
+            updates["parser_config"] = parser_cfg
+        KnowledgebaseService.update_by_id(project_id, updates)
+        return {"message": "Project updated"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_project(project_id: str, user: AuthUser):
+    try:
+        from api.db.services.knowledgebase_service import KnowledgebaseService
+        ok, kb = KnowledgebaseService.get_by_id(project_id)
+        if not ok or not kb or str(kb.tenant_id) != user.tenant_id:
+            raise HTTPException(status_code=404, detail="Project not found")
+        KnowledgebaseService.update_by_id(project_id, {"status": "0"})
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/projects/{project_id}/stats")
+async def project_stats(project_id: str, user: AuthUser):
+    try:
+        from api.db.services.knowledgebase_service import KnowledgebaseService
+        from api.db.services.document_service import DocumentService
+        ok, kb = KnowledgebaseService.get_by_id(project_id)
+        if not ok or not kb or str(kb.tenant_id) != user.tenant_id:
+            raise HTTPException(status_code=404, detail="Project not found")
+        docs = DocumentService.query(kb_id=project_id)
+        status_counts: dict = {}
+        for d in docs:
+            s = str(getattr(d, "run", "pending"))
+            status_counts[s] = status_counts.get(s, 0) + 1
+        return {
+            "project_id": project_id,
+            "doc_count": len(docs),
+            "chunk_count": getattr(kb, "chunk_num", 0),
+            "token_count": getattr(kb, "token_num", 0),
+            "doc_status": status_counts,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

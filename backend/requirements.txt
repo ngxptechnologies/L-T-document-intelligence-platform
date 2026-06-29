@@ -1,0 +1,125 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# L&T Files Assistant — Python Dependencies
+# Python: 3.12 (conda env)
+#
+# INSTALL ORDER (Windows):
+#   1. pip install -r requirements.txt
+#   2. python -c "import nltk; nltk.download('punkt'); nltk.download('wordnet'); nltk.download('averaged_perceptron_tagger')"
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── FastAPI layer ─────────────────────────────────────────────────────────────
+fastapi[all]>=0.115.0
+uvicorn[standard]>=0.31.0
+pydantic>=2.11.0
+pydantic-settings>=2.5.0
+python-multipart>=0.0.9
+httpx>=0.27.0
+sse-starlette>=1.6.1
+mcp>=1.28.0
+
+# ── Auth ──────────────────────────────────────────────────────────────────────
+python-jose[cryptography]>=3.3.0
+passlib[bcrypt]>=1.7.4
+
+# ── Quart shims (RAGFlow db_models uses quart_auth as User base class) ────────
+quart>=0.19.0
+quart-auth>=0.11.0
+quart-cors>=0.8.0
+quart-schema>=0.21.0
+itsdangerous>=2.2.0
+werkzeug>=3.0.0
+
+# ── Database ──────────────────────────────────────────────────────────────────
+peewee>=3.17.0
+pymysql>=1.1.1
+psycopg2-binary>=2.9.9
+
+# ── Elasticsearch — must stay at v8.x (RAGFlow uses v8 DSL API) ──────────────
+elasticsearch==8.19.3
+elastic-transport==8.17.1
+elasticsearch-dsl==8.18.0
+
+# ── Redis / Valkey ────────────────────────────────────────────────────────────
+redis>=5.0.0
+valkey>=6.0.0
+
+# ── RAGFlow NLP tokenizer (rag_tokenizer.py direct imports) ──────────────────
+# datrie replaced with pure-Python _DictTrie in rag_tokenizer.py (no C compiler needed on Windows)
+hanziconv>=0.3.2
+nltk>=3.8.0
+roman-numbers>=1.0.2
+cn2an>=0.5.22
+word2number>=1.1
+chardet>=5.2.0
+xpinyin>=0.7.6
+xxhash>=3.4.0
+
+# ── Document parsers ──────────────────────────────────────────────────────────
+python-docx>=1.1.0
+python-pptx>=1.0.0
+pdfplumber>=0.10.0
+pypdf>=4.0.0
+pypdfium2>=4.0.0
+mammoth>=1.6.0
+openpyxl>=3.1.0
+python-calamine>=0.2.0
+markdown>=3.6
+html-text>=0.5.2
+readability-lxml>=0.8.1
+extract-msg>=0.39.0
+lxml>=5.0.0
+beautifulsoup4>=4.12.0
+pdfminer.six>=20221105
+ebcdic>=1.1.1
+tabulate>=0.9.0
+oletools>=0.60
+
+# ── Image / OCR ───────────────────────────────────────────────────────────────
+pillow>=10.3.0
+opencv-python-headless>=4.9.0.80
+
+# ── ML / Embeddings ───────────────────────────────────────────────────────────
+onnxruntime>=1.18.0
+numpy>=1.26.0
+scikit-learn>=1.4.0
+xgboost>=2.0.0
+ranx>=0.3.19
+numba>=0.59.0
+
+# ── LLM (litellm pinned — 1.83+ has broken import chain) ─────────────────────
+litellm==1.82.5
+openai>=1.35.0
+anthropic>=0.30.0
+groq>=0.9.0
+langfuse>=2.0.0
+# Optional AI provider SDKs (guarded with try/except in source — install only what you use)
+# zhipuai>=2.0.0       # ZhipuAI (Chinese provider)
+# ollama>=0.2.0        # Ollama local models
+# dashscope>=1.14.0    # Alibaba Cloud (Chinese provider)
+
+# ── Storage ───────────────────────────────────────────────────────────────────
+minio>=7.2.0
+boto3>=1.34.0
+ruamel.yaml>=0.18.0
+filelock>=3.14.0
+
+# ── HTTP / async ──────────────────────────────────────────────────────────────
+requests>=2.32.0
+aiohttp>=3.9.0
+
+# ── General utils ─────────────────────────────────────────────────────────────
+python-dateutil>=2.9.0
+tiktoken>=0.7.0
+editdistance>=0.8.0
+json-repair>=0.28.0
+demjson3>=3.0.6
+beartype>=0.18.0
+cachetools>=5.3.0
+tzlocal>=5.0
+
+# ── Markdown Processing ───────────────────────────────────────────────────────
+markdown-to-json>=0.1.0
+tavily
+graspologic
+tencentcloud
+xgboost<3.0

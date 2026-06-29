@@ -1,0 +1,119 @@
+import logging
+import os
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+
+# Ensure backend/ is on the path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from api.core.config import settings
+
+logging.basicConfig(
+    level=logging.DEBUG if settings.DEBUG else logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+)
+logger = logging.getLogger("lt_assistant")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("=" * 60)
+    logger.info(f"  {settings.APP_NAME} v{settings.APP_VERSION}")
+    logger.info(f"  ENV: {settings.APP_ENV} | LLM: {settings.LLM_PROVIDER}")
+    logger.info(f"  DB:  {settings.DB_TYPE}  | DOC ENGINE: {settings.DOC_ENGINE}")
+    logger.info("=" * 60)
+
+    # Ensure data directories exist
+    Path(settings.STORAGE_PATH).mkdir(parents=True, exist_ok=True)
+    Path(settings.DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+
+    # Initialize RAGFlow settings (DB, ES, Redis, LLM)
+    try:
+        from api.db.init_db import init_database
+        init_database()
+        logger.info("Database initialized")
+    except Exception as e:
+        logger.warning(f"DB init skipped: {e}")
+
+    # Initialize RAGFlow common settings (FACTORY_LLM_INFOS, retriever, kg_retriever, etc.)
+    try:
+        from common.settings import init_settings
+        init_settings()
+        logger.info("RAGFlow common settings initialized (retriever + LLM factories loaded)")
+    except Exception as e:
+        logger.warning(f"RAGFlow common settings init skipped: {e}")
+
+    # Initialize MinIO storage backend
+    try:
+        import common.settings as _cs
+        from common.constants import Storage
+        _cs.MINIO = _cs.decrypt_database_config(name="minio")
+        _cs.STORAGE_IMPL = _cs.StorageFactory.create(Storage[_cs.STORAGE_IMPL_TYPE])
+        logger.info(f"Storage backend initialized: {_cs.STORAGE_IMPL_TYPE}")
+    except Exception as e:
+        logger.warning(f"Storage init skipped: {e}")
+
+    yield
+
+    logger.info("Shutting down...")
+
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    version=settings.APP_VERSION,
+    description="On-premise AI assistant for contract and engineering document research",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
+    lifespan=lifespan,
+)
+
+# ── Middleware ────────────────────────────────────────────────────────────────
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ── Routers ───────────────────────────────────────────────────────────────────
+from api.routes import (
+    auth,
+    chat,
+    documents,
+    models,
+    projects,
+    reports,
+    search,
+    system,
+    users,
+)
+
+PREFIX = "/api/v1"
+
+app.include_router(auth.router,      prefix=PREFIX, tags=["Auth"])
+app.include_router(users.router,     prefix=PREFIX, tags=["Users"])
+app.include_router(projects.router,  prefix=PREFIX, tags=["Projects"])
+app.include_router(documents.router, prefix=PREFIX, tags=["Documents"])
+app.include_router(search.router,    prefix=PREFIX, tags=["Search"])
+app.include_router(chat.router,      prefix=PREFIX, tags=["Chat"])
+app.include_router(reports.router,   prefix=PREFIX, tags=["Reports"])
+app.include_router(models.router,    prefix=PREFIX, tags=["Models"])
+app.include_router(system.router,    prefix=PREFIX, tags=["System"])
+
+
+@app.get("/", include_in_schema=False)
+async def root():
+    return {
+        "name": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+        "docs": "/docs",
+        "health": "/api/v1/system/health",
+    }
