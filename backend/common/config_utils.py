@@ -128,7 +128,10 @@ def decrypt_database_config(database=None, passwd_key="password", name="database
     if not database:
         database = get_base_config(name, {})
 
-    database[passwd_key] = decrypt_database_password(database[passwd_key])
+    if not database:
+        return {}
+    if passwd_key in database:
+        database[passwd_key] = decrypt_database_password(database[passwd_key])
     return database
 
 

@@ -6,6 +6,7 @@ from pydantic import BaseModel, EmailStr
 
 from api.core.auth import hash_password
 from api.core.deps import AdminUser, AuthUser
+from api.routes.projects import _ts
 
 router = APIRouter()
 
@@ -35,12 +36,13 @@ async def list_users(user: AdminUser):
                 "email": u.email,
                 "role": getattr(u, "role", "user"),
                 "status": u.status,
-                "create_time": str(u.create_time),
+                "created_at": _ts(u.create_time),
             }
             for u in users
         ]
-    except Exception:
-        # Return admin user when DB not yet configured
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning(f"Failed to query users: {e}")
         return [{"id": "admin", "username": "admin", "email": "admin@lt-assistant.com", "role": "admin"}]
 
 

@@ -89,22 +89,29 @@ def chunk(filename, binary, tenant_id, lang, callback=None, **kwargs):
             callback(0.8, "OCR results is too long to use CV LLM.")
             return attach_media_context([doc], 0, image_ctx)
 
+        # Try Vision LLM if configured
         try:
-            callback(0.4, "Use CV LLM to describe the picture.")
             cv_model_config = get_tenant_default_model_by_type(tenant_id, LLMType.IMAGE2TEXT)
-            cv_mdl = LLMBundle(tenant_id, model_config=cv_model_config, lang=lang)
-            with io.BytesIO() as img_binary:
-                img.save(img_binary, format="JPEG")
-                img_binary.seek(0)
-                ans = cv_mdl.describe(img_binary.read())
-            callback(0.8, "CV LLM respond: %s ..." % ans[:32])
-            txt += "\n" + ans
-            tokenize(doc, txt, eng)
-            return attach_media_context([doc], 0, image_ctx)
+            if cv_model_config:
+                callback(0.4, "Use CV LLM to describe the picture.")
+                cv_mdl = LLMBundle(tenant_id, model_config=cv_model_config, lang=lang)
+                with io.BytesIO() as img_binary:
+                    img.save(img_binary, format="JPEG")
+                    img_binary.seek(0)
+                    ans = cv_mdl.describe(img_binary.read())
+                callback(0.8, "CV LLM respond: %s ..." % ans[:32])
+                txt += "\n" + ans
         except Exception as e:
-            callback(prog=-1, msg=str(e))
+            logging.warning(f"Vision LLM failed for {filename}, using OCR text only: {e}")
 
-    return []
+        # Always index whatever OCR text was found, even if short
+        if txt.strip():
+            tokenize(doc, txt, eng)
+            callback(0.8, "Indexed with OCR text.")
+            return attach_media_context([doc], 0, image_ctx)
+
+        callback(0.8, "No text found in image.")
+        return []
 
 
 def _try_paddleocr_image(filename, binary, tenant_id, parser_config, callback):

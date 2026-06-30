@@ -4,23 +4,40 @@ import { useAuthStore } from '@/store/auth'
 export interface ChatSession {
   id: string
   title: string
-  project_id: string
+  project_ids: string[]
   message_count: number
   created_at: string
+  updated_at: string
+}
+
+export interface Source {
+  id: string
+  content: string
+  document_id: string
+  document_name: string
+  similarity: number
+}
+
+export interface References {
+  total: number
+  sources: Source[]
+  doc_aggs: Array<{ document_id: string; document_name: string; chunk_count: number }>
 }
 
 export interface Message {
   role: 'user' | 'assistant'
   content: string
-  reference?: Array<{ docnm_kwd: string; similarity: number }>
+  reference?: References
 }
 
 export const chatApi = {
-  createSession: (projectId: string, title?: string) =>
-    api.post<ChatSession>('/chat/sessions', { project_id: projectId, title }).then((r) => r.data),
+  createSession: (projectIds: string | string[], title?: string) => {
+    const ids = Array.isArray(projectIds) ? projectIds : [projectIds]
+    return api.post<ChatSession>('/chat/sessions', { project_ids: ids, title }).then((r) => r.data)
+  },
 
-  listSessions: (projectId?: string) =>
-    api.get<ChatSession[]>('/chat/sessions', { params: { project_id: projectId } }).then((r) => r.data),
+  listSessions: () =>
+    api.get<ChatSession[]>('/chat/sessions').then((r) => r.data),
 
   getSession: (sessionId: string) =>
     api.get<ChatSession & { messages: Message[] }>(`/chat/sessions/${sessionId}`).then((r) => r.data),
@@ -28,7 +45,7 @@ export const chatApi = {
   deleteSession: (sessionId: string) =>
     api.delete(`/chat/sessions/${sessionId}`),
 
-  streamMessage: (sessionId: string, message: string, onDelta: (text: string) => void, onDone: (full: string, refs: unknown[]) => void, onError: (msg: string) => void) => {
+  streamMessage: (sessionId: string, message: string, onDelta: (text: string) => void, onDone: (full: string, refs: References) => void, onError: (msg: string) => void) => {
     const token = useAuthStore.getState().token
     const url = `/api/v1/chat/sessions/${sessionId}/messages`
     const ctrl = new AbortController()
@@ -59,8 +76,8 @@ export const chatApi = {
           try {
             const payload = JSON.parse(data)
             if (payload.type === 'delta') onDelta(payload.content)
-            if (payload.type === 'done') onDone(payload.content, payload.references ?? [])
-            if (payload.type === 'error') onError(payload.content)
+            if (payload.type === 'done') onDone(payload.answer, payload.references ?? {})
+            if (payload.type === 'error') onError(payload.error ?? payload.content ?? 'Unknown error')
           } catch { /* ignore parse errors */ }
         }
       }

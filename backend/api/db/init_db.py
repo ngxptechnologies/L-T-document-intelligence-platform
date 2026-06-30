@@ -10,8 +10,9 @@ logger = logging.getLogger(__name__)
 
 
 def get_database():
-    """Return a Peewee database instance based on DB_TYPE env var."""
-    db_type = os.getenv("DB_TYPE", "sqlite").lower()
+    """Return a Peewee database instance based on LT_DB_TYPE env var.
+    Uses LT_DB_TYPE (not DB_TYPE) to avoid collision with RAGFlow's internal DB_TYPE."""
+    db_type = os.getenv("LT_DB_TYPE", os.getenv("DB_TYPE", "sqlite")).lower()
 
     if db_type == "sqlite":
         from peewee import SqliteDatabase

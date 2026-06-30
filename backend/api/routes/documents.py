@@ -11,6 +11,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 
 from api.core.deps import AuthUser
+from api.routes.projects import _ts
 
 router = APIRouter()
 
@@ -45,6 +46,23 @@ def _convert_cad_to_pdf(file_path: str) -> str:
     if not Path(pdf_path).exists():
         raise RuntimeError("LibreOffice ran but PDF not produced")
     return pdf_path
+
+
+_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".gif", ".webp", ".svg"}
+_AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".wma"}
+_VIDEO_EXTS = {".mp4", ".mov", ".avi", ".flv", ".mpeg", ".mpg", ".webm", ".wmv", ".3gp", ".mkv"}
+
+
+def _auto_parser_id(filename: str, default: str) -> str:
+    """Return the appropriate RAGFlow parser_id based on file extension."""
+    ext = Path(filename).suffix.lower()
+    if ext in _IMAGE_EXTS:
+        return "picture"
+    if ext in _AUDIO_EXTS:
+        return "audio"
+    if ext in _VIDEO_EXTS:
+        return "picture"  # picture parser handles video via VLM
+    return default
 
 
 def _enqueue_parse(doc_id: str, kb_id: str):
@@ -84,7 +102,7 @@ def _fmt_doc(d) -> dict:
         "token_count": getattr(d, "token_num", 0),
         "progress": float(getattr(d, "progress", 0)),
         "message": getattr(d, "progress_msg", ""),
-        "created_at": str(getattr(d, "create_time", "")),
+        "created_at": _ts(getattr(d, "create_time", "")),
     }
 
 
@@ -228,11 +246,12 @@ async def upload_document(
     project_id: str,
     file: UploadFile = File(...),
     parser_id: Optional[str] = Form(None),
-    user: AuthUser = None,
+    user: AuthUser = None,  # stays Optional for multipart/form-data compat; checked below
 ):
     """Upload a file. DWG/DXF files are auto-converted to PDF before processing."""
     if user is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
+
 
     suffix = Path(file.filename).suffix.lower()
     if suffix not in ALLOWED_EXTENSIONS:
@@ -267,7 +286,6 @@ async def upload_document(
             final_name = Path(file.filename).with_suffix(".pdf").name
             Path(pdf_path).unlink(missing_ok=True)
         except Exception as e:
-            temp_path.unlink(missing_ok=True)
             raise HTTPException(status_code=500, detail=f"CAD conversion failed: {e}")
         finally:
             temp_path.unlink(missing_ok=True)
@@ -284,7 +302,7 @@ async def upload_document(
     # Save document record to DB — rollback storage on failure
     try:
         from api.db.services.document_service import DocumentService
-        effective_parser = parser_id if parser_id and parser_id not in ("", "string") else getattr(kb, "parser_id", "naive")
+        effective_parser = parser_id if parser_id and parser_id not in ("", "string") else _auto_parser_id(final_name, getattr(kb, "parser_id", "naive"))
         DocumentService.save(**{
             "id": doc_id,
             "kb_id": project_id,
@@ -327,6 +345,7 @@ async def list_documents(project_id: str, user: AuthUser):
 @router.get("/projects/{project_id}/documents/{doc_id}")
 async def get_document(project_id: str, doc_id: str, user: AuthUser):
     try:
+        _get_kb(project_id, user)
         doc = _get_doc(doc_id, project_id)
         return _fmt_doc(doc)
     except HTTPException:
@@ -338,6 +357,7 @@ async def get_document(project_id: str, doc_id: str, user: AuthUser):
 @router.get("/projects/{project_id}/documents/{doc_id}/status")
 async def document_status(project_id: str, doc_id: str, user: AuthUser):
     try:
+        _get_kb(project_id, user)
         doc = _get_doc(doc_id, project_id)
         return {
             "id": doc_id,
@@ -355,6 +375,7 @@ async def document_status(project_id: str, doc_id: str, user: AuthUser):
 @router.post("/projects/{project_id}/documents/{doc_id}/reparse")
 async def reparse_document(project_id: str, doc_id: str, user: AuthUser):
     try:
+        _get_kb(project_id, user)
         doc = _get_doc(doc_id, project_id)
         from api.db.services.document_service import DocumentService
         DocumentService.update_by_id(doc_id, {"run": "0", "progress": 0, "progress_msg": ""})
@@ -369,6 +390,7 @@ async def reparse_document(project_id: str, doc_id: str, user: AuthUser):
 @router.delete("/projects/{project_id}/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_document(project_id: str, doc_id: str, user: AuthUser):
     try:
+        _get_kb(project_id, user)
         _get_doc(doc_id, project_id)
         from api.db.services.document_service import DocumentService
         DocumentService.update_by_id(doc_id, {"status": "0"})
@@ -383,10 +405,13 @@ async def download_document(project_id: str, doc_id: str, user: AuthUser):
     try:
         import tempfile
         import common.settings as _cs
+        _get_kb(project_id, user)
         doc = _get_doc(doc_id, project_id)
         location = getattr(doc, "location", "")
         if not location:
             raise HTTPException(status_code=404, detail="File location not recorded")
+        if ".." in location or location.startswith("/"):
+            raise HTTPException(status_code=400, detail="Invalid file location")
         # location is a MinIO/storage object key — fetch via storage backend
         file_bytes = _cs.STORAGE_IMPL.get(project_id, location)
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=Path(doc.name).suffix)

@@ -58,11 +58,12 @@ def _build_docx(title: str, messages: list, include_refs: bool) -> str:
             p.add_run(f"A: {content}")
             if include_refs and msg.get("reference"):
                 refs = msg["reference"]
-                if refs:
+                sources = refs.get("sources", []) if isinstance(refs, dict) else []
+                if sources:
                     doc.add_paragraph("Sources:", style="Intense Quote")
-                    for ref in refs[:5]:
+                    for ref in sources[:5]:
                         doc.add_paragraph(
-                            f"• {ref.get('docnm_kwd', 'Unknown document')} (score: {ref.get('similarity', 0):.2f})",
+                            f"• {ref.get('document_name', ref.get('docnm_kwd', 'Unknown document'))} (score: {ref.get('similarity', 0):.2f})",
                             style="List Bullet",
                         )
         doc.add_paragraph("")

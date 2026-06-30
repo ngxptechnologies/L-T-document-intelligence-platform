@@ -178,7 +178,7 @@ export default function DocumentsPage() {
                         </svg>
                       </button>
                       <a
-                        href={documentsApi.downloadUrl(d.kb_id, d.id)}
+                        href={documentsApi.downloadUrl(projectId!, d.id)}
                         title="Download"
                         className="p-1.5 rounded text-gray-400 hover:text-primary-600 hover:bg-primary-50 transition-colors"
                       >

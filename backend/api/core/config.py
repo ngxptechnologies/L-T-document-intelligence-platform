@@ -28,7 +28,9 @@ class Settings(BaseSettings):
     JWT_EXPIRY_HOURS: int = 24
 
     # ── Database ─────────────────────────────────────────
-    DB_TYPE: str = "sqlite"           # sqlite | mysql | postgresql
+    # LT_DB_TYPE avoids collision with RAGFlow's own DB_TYPE env var
+    LT_DB_TYPE: str = "sqlite"        # sqlite | mysql | postgresql
+    DB_TYPE: str = "sqlite"           # kept for backwards compat — use LT_DB_TYPE
     DB_PATH: str = "./data/lt_assistant.db"
     DB_HOST: str = "localhost"
     DB_PORT: int = 3306
@@ -134,8 +136,9 @@ class Settings(BaseSettings):
 
     @property
     def active_rerank_model(self) -> str:
-        # Reranking only supported via Ollama in this RAGFlow build (BAAI factory unsupported).
         p = self.RERANK_PROVIDER.lower()
+        if p == "bge":
+            return self.BGE_RERANK_MODEL
         if p == "local":
             return self.LOCAL_RERANK_MODEL
         return ""
@@ -143,6 +146,8 @@ class Settings(BaseSettings):
     @property
     def active_rerank_factory(self) -> str:
         p = self.RERANK_PROVIDER.lower()
+        if p == "bge":
+            return "BAAI"
         if p == "local":
             return "Ollama"
         return ""

@@ -14,6 +14,20 @@ from api.core.deps import AuthUser
 router = APIRouter()
 
 
+def _ts(value) -> str:
+    """Convert a RAGFlow timestamp (Unix ms int or datetime) to ISO-8601 string."""
+    if not value:
+        return ""
+    from datetime import datetime, timezone
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc).isoformat()
+    try:
+        ms = int(value)
+        return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat()
+    except Exception:
+        return str(value)
+
+
 class CreateProjectRequest(BaseModel):
     name: str
     description: Optional[str] = ""
@@ -45,8 +59,8 @@ def _fmt_project(kb) -> dict:
         "token_count": getattr(kb, "token_num", 0),
         "similarity_threshold": getattr(kb, "similarity_threshold", 0.2),
         "vector_similarity_weight": getattr(kb, "vector_similarity_weight", 0.3),
-        "created_at": str(getattr(kb, "create_time", "")),
-        "updated_at": str(getattr(kb, "update_time", "")),
+        "created_at": _ts(getattr(kb, "create_time", "")),
+        "updated_at": _ts(getattr(kb, "update_time", "")),
     }
 
 

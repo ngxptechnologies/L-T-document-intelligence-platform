@@ -17,7 +17,7 @@ export default function LoginPage() {
     setLoading(true)
     try {
       const { data } = await api.post('/auth/login', { username, password })
-      setAuth(data.access_token, data.user)
+      setAuth(data.token, data.user)
       navigate('/projects', { replace: true })
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail

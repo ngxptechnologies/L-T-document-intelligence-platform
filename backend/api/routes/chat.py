@@ -1,11 +1,11 @@
 """
 Chat sessions + SSE streaming using RAGFlow's pipeline.
-Each chat session is tied to a project (knowledge base).
+A session links to one or more projects (knowledge bases) and searches across all of them.
 """
 import asyncio
 import json
 import uuid
-from typing import AsyncGenerator, Optional
+from typing import AsyncGenerator, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -13,14 +13,15 @@ from pydantic import BaseModel
 
 from api.core.config import settings
 from api.core.deps import AuthUser
+from api.routes.projects import _ts
 
 router = APIRouter()
 
 
 class CreateSessionRequest(BaseModel):
-    project_id: str
+    project_ids: List[str]              # one or more project IDs to search across
     title: Optional[str] = "New Chat"
-    top_n: Optional[int] = 10          # how many chunks to retrieve (1-50)
+    top_n: Optional[int] = 10
     similarity_threshold: Optional[float] = 0.2
 
 
@@ -29,39 +30,66 @@ class ChatRequest(BaseModel):
     stream: bool = True
 
 
-def _fmt_session(s) -> dict:
+def _kb_ids_from_dialog(dialog) -> List[str]:
+    """Return all KB/project IDs from a dialog's kb_ids field."""
+    kb_ids = getattr(dialog, "kb_ids", None) or []
+    if isinstance(kb_ids, str):
+        try:
+            kb_ids = json.loads(kb_ids)
+        except Exception:
+            kb_ids = [kb_ids] if kb_ids else []
+    return [str(k) for k in kb_ids if k]
+
+
+def _fmt_session(s, project_ids: List[str] = None) -> dict:
     return {
         "id": str(s.id),
         "title": getattr(s, "name", ""),
-        "project_id": str(getattr(s, "dialog_id", "")),
+        "project_ids": project_ids or [],
         "message_count": len(getattr(s, "message", []) or []),
-        "created_at": str(getattr(s, "create_time", "")),
-        "updated_at": str(getattr(s, "update_time", "")),
+        "created_at": _ts(getattr(s, "create_time", "")),
+        "updated_at": _ts(getattr(s, "update_time", "")),
     }
 
 
-def _get_kb(project_id: str, tenant_id: str):
-    from api.db.services.knowledgebase_service import KnowledgebaseService
-    ok, kb = KnowledgebaseService.get_by_id(project_id)
-    if not ok or not kb or str(kb.tenant_id) != tenant_id:
-        raise HTTPException(status_code=404, detail="Project not found")
-    return kb
-
-
-def _get_conv(session_id: str):
+def _get_conv(session_id: str, tenant_id: str):
     from api.db.services.conversation_service import ConversationService
+    from api.db.services.dialog_service import DialogService
     ok, conv = ConversationService.get_by_id(session_id)
     if not ok or not conv:
         raise HTTPException(status_code=404, detail="Session not found")
+    ok2, dialog = DialogService.get_by_id(str(conv.dialog_id))
+    if not ok2 or not dialog or str(getattr(dialog, "tenant_id", "")) != tenant_id:
+        raise HTTPException(status_code=403, detail="Forbidden")
     return conv
 
 
-def _get_dialog(dialog_id: str):
+def _get_dialog(dialog_id: str, tenant_id: str):
     from api.db.services.dialog_service import DialogService
     ok, dialog = DialogService.get_by_id(dialog_id)
     if not ok or not dialog:
         raise HTTPException(status_code=404, detail="Dialog not found")
+    if str(getattr(dialog, "tenant_id", "")) != tenant_id:
+        raise HTTPException(status_code=403, detail="Forbidden")
     return dialog
+
+
+_SYSTEM_PROMPT = (
+    "You are the L&T Files Assistant, an AI assistant for L&T construction and engineering projects. "
+    "Your ONLY job is to answer questions based on the documents uploaded to this project. "
+    "\n\n"
+    "Rules you must follow:\n"
+    "1. If the retrieved context is relevant, answer accurately using it and cite document details.\n"
+    "2. For overview or summary questions (e.g. 'what is this document about', 'summarise the documents'), "
+    "describe the topic, scope, and key subjects covered based on whatever context chunks are available.\n"
+    "3. If a question is completely unrelated to engineering, construction, oil & gas, or the project documents "
+    "(e.g. weather, sports, cooking, general knowledge), respond with: "
+    "'I can only answer questions about the documents in this project. "
+    "Please ask something related to the uploaded content.'\n"
+    "4. Never answer from your training data when no relevant context is provided. "
+    "If context is empty or irrelevant, say what topic the question is about and that it is not covered in the documents.\n"
+    "5. Be concise and professional."
+)
 
 
 @router.post("/chat/sessions")
@@ -69,88 +97,65 @@ async def create_session(req: CreateSessionRequest, user: AuthUser):
     try:
         from api.db.services.dialog_service import DialogService
         from api.db.services.conversation_service import ConversationService
+        from api.db.services.knowledgebase_service import KnowledgebaseService
 
-        kb = _get_kb(req.project_id, user.tenant_id)
+        if not req.project_ids:
+            raise HTTPException(status_code=400, detail="At least one project_id is required")
 
-        _SYSTEM_PROMPT = (
-            "You are the L&T Files Assistant, an AI assistant for L&T construction and engineering projects. "
-            "Your ONLY job is to answer questions based on the documents uploaded to this project. "
-            "\n\n"
-            "Rules you must follow:\n"
-            "1. If the retrieved context is relevant, answer accurately using it and cite document details.\n"
-            "2. For overview or summary questions (e.g. 'what is this document about', 'summarise the documents'), "
-            "describe the topic, scope, and key subjects covered based on whatever context chunks are available.\n"
-            "3. If a question is completely unrelated to engineering, construction, oil & gas, or the project documents "
-            "(e.g. weather, sports, cooking, general knowledge), respond with: "
-            "'I can only answer questions about the documents in this project. "
-            "Please ask something related to the uploaded content.'\n"
-            "4. Never answer from your training data when no relevant context is provided. "
-            "If context is empty or irrelevant, say what topic the question is about and that it is not covered in the documents.\n"
-            "5. Be concise and professional."
-        )
+        # Validate all project IDs belong to this user's tenant
+        validated_ids = []
+        for pid in req.project_ids:
+            ok, kb = KnowledgebaseService.get_by_id(pid)
+            if not ok or not kb or str(kb.tenant_id) != user.tenant_id:
+                raise HTTPException(status_code=404, detail=f"Project not found: {pid}")
+            validated_ids.append(pid)
 
-        # Resolve tenant's rerank model if available
-        # Resolve rerank model: prefer tenant DB setting, fall back to .env RERANK_PROVIDER
-        _rerank_id = settings.active_rerank_ragflow_id  # default from .env
+        # Resolve rerank model
+        _rerank_id = settings.active_rerank_ragflow_id
         try:
             from api.db.services.user_service import TenantService
             _, tenant = TenantService.get_by_id(user.tenant_id)
             tenant_rerank = str(getattr(tenant, "rerank_id", "") or "")
             if tenant_rerank:
-                _rerank_id = tenant_rerank  # RAGFlow UI setting takes priority
+                _rerank_id = tenant_rerank
         except Exception:
             pass
 
-        dialogs = DialogService.query(kb_id=req.project_id, tenant_id=user.tenant_id, status="1")
-        if dialogs:
-            dialog = dialogs[0]
-            # Always sync the latest system prompt, weights, and reranker
-            DialogService.update_by_id(str(dialog.id), {
-                "prompt_config": {
-                    **getattr(dialog, "prompt_config", {}),
-                    "system": _SYSTEM_PROMPT,
-                },
-                "vector_similarity_weight": 0.5,
-                "top_n": req.top_n,
-                "similarity_threshold": req.similarity_threshold,
-                "rerank_id": _rerank_id,
-            })
-            _, dialog = DialogService.get_by_id(str(dialog.id))
-        else:
-            dialog_id = uuid.uuid4().hex
-            DialogService.save(**{
-                "id": dialog_id,
-                "tenant_id": user.tenant_id,
-                "kb_ids": [req.project_id],
-                "name": f"{kb.name} Assistant",
-                "description": "",
-                "icon": "",
-                "language": getattr(kb, "language", "English"),
-                "llm_id": "",
-                "rerank_id": _rerank_id,
-                "llm_setting": {},
-                "prompt_config": {
-                    "system": _SYSTEM_PROMPT,
-                    "prologue": "Hello! I'm the L&T Files Assistant. How can I help you?",
-                    "quote": True,
-                    "keyword": False,
-                },
-                "similarity_threshold": req.similarity_threshold,
-                "vector_similarity_weight": 0.5,
-                "top_n": req.top_n,
-                "status": "1",
-            })
-            ok, dialog = DialogService.get_by_id(dialog_id)
+        # Always create a fresh Dialog for each session (supports arbitrary project_ids combos)
+        dialog_id = uuid.uuid4().hex
+        DialogService.save(**{
+            "id": dialog_id,
+            "tenant_id": user.tenant_id,
+            "kb_ids": validated_ids,
+            "name": f"Session {req.title}",
+            "description": "",
+            "icon": "",
+            "language": "English",
+            "llm_id": "",
+            "rerank_id": _rerank_id,
+            "llm_setting": {},
+            "prompt_config": {
+                "system": _SYSTEM_PROMPT,
+                "prologue": "Hello! I'm the L&T Files Assistant. How can I help you?",
+                "quote": True,
+                "keyword": False,
+            },
+            "similarity_threshold": req.similarity_threshold,
+            "vector_similarity_weight": 0.5,
+            "top_n": req.top_n,
+            "status": "1",
+        })
+        ok, dialog = DialogService.get_by_id(dialog_id)
 
         session_id = uuid.uuid4().hex
         ConversationService.save(**{
             "id": session_id,
             "dialog_id": str(dialog.id),
             "name": req.title,
-            "message": [{"role": "assistant", "content": getattr(dialog, "prompt_config", {}).get("prologue", "Hello!")}],
+            "message": [{"role": "assistant", "content": "Hello! I'm the L&T Files Assistant. How can I help you?"}],
         })
         ok, conv = ConversationService.get_by_id(session_id)
-        return _fmt_session(conv)
+        return _fmt_session(conv, project_ids=validated_ids)
     except HTTPException:
         raise
     except Exception as e:
@@ -158,20 +163,18 @@ async def create_session(req: CreateSessionRequest, user: AuthUser):
 
 
 @router.get("/chat/sessions")
-async def list_sessions(project_id: Optional[str] = None, user: AuthUser = None):  # noqa: B008
+async def list_sessions(user: AuthUser):
     try:
         from api.db.services.conversation_service import ConversationService
         from api.db.services.dialog_service import DialogService
 
-        if project_id:
-            dialogs = DialogService.query(kb_id=project_id, tenant_id=user.tenant_id, status="1")
-        else:
-            dialogs = DialogService.query(tenant_id=user.tenant_id, status="1")
-
+        dialogs = DialogService.query(tenant_id=user.tenant_id, status="1")
         sessions = []
         for d in dialogs:
-            sessions.extend(ConversationService.query(dialog_id=str(d.id)))
-        return [_fmt_session(s) for s in sessions]
+            project_ids = _kb_ids_from_dialog(d)
+            for s in ConversationService.query(dialog_id=str(d.id)):
+                sessions.append(_fmt_session(s, project_ids=project_ids))
+        return sessions
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -179,8 +182,10 @@ async def list_sessions(project_id: Optional[str] = None, user: AuthUser = None)
 @router.get("/chat/sessions/{session_id}")
 async def get_session(session_id: str, user: AuthUser):
     try:
-        conv = _get_conv(session_id)
-        return {**_fmt_session(conv), "messages": getattr(conv, "message", []) or []}
+        conv = _get_conv(session_id, user.tenant_id)
+        dialog = _get_dialog(str(conv.dialog_id), user.tenant_id)
+        project_ids = _kb_ids_from_dialog(dialog)
+        return {**_fmt_session(conv, project_ids=project_ids), "messages": getattr(conv, "message", []) or []}
     except HTTPException:
         raise
     except Exception as e:
@@ -191,7 +196,7 @@ async def get_session(session_id: str, user: AuthUser):
 async def delete_session(session_id: str, user: AuthUser):
     try:
         from api.db.services.conversation_service import ConversationService
-        _get_conv(session_id)
+        _get_conv(session_id, user.tenant_id)
         ConversationService.delete_by_id(session_id)
         return {"message": "Session deleted"}
     except HTTPException:
@@ -200,24 +205,49 @@ async def delete_session(session_id: str, user: AuthUser):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-async def _stream_chat(session_id: str, message: str, user_id: str) -> AsyncGenerator[str, None]:
+def _fmt_references(raw) -> dict:
+    """Clean RAGFlow reference payload into a consistent, frontend-friendly format."""
+    if not raw or not isinstance(raw, dict):
+        return {"total": 0, "sources": [], "doc_aggs": []}
+
+    chunks = raw.get("chunks", [])
+    clean_chunks = []
+    for c in chunks:
+        clean_chunks.append({
+            "id": c.get("id", ""),
+            "content": c.get("content", ""),
+            "document_id": c.get("document_id", ""),
+            "document_name": c.get("document_name", ""),
+            "similarity": round(float(c.get("similarity", 0)), 4),
+        })
+
+    doc_aggs = [
+        {"document_id": d.get("doc_id", ""), "document_name": d.get("doc_name", ""), "chunk_count": d.get("count", 0)}
+        for d in raw.get("doc_aggs", [])
+    ]
+
+    return {
+        "total": raw.get("total", len(clean_chunks)),
+        "sources": clean_chunks,
+        "doc_aggs": doc_aggs,
+    }
+
+
+async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: str) -> AsyncGenerator[str, None]:
     try:
         from api.db.services.conversation_service import ConversationService
+        from api.db.services.dialog_service import DialogService
 
         ok, conv = ConversationService.get_by_id(session_id)
         if not ok or not conv:
-            yield f"data: {json.dumps({'error': 'Session not found'})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'error': 'Session not found'})}\n\n"
+            yield "data: [DONE]\n\n"
             return
 
-        ok, dialog = None, None
-        try:
-            from api.db.services.dialog_service import DialogService
-            ok, dialog = DialogService.get_by_id(str(conv.dialog_id))
-        except Exception:
-            pass
-
-        if not dialog:
-            yield f"data: {json.dumps({'error': 'Dialog not found'})}\n\n"
+        ok, dialog = DialogService.get_by_id(str(conv.dialog_id))
+        if not ok or not dialog or str(getattr(dialog, "tenant_id", "")) != tenant_id:
+            yield f"data: {json.dumps({'type': 'error', 'error': 'Session not found'})}\n\n"
+            yield "data: [DONE]\n\n"
             return
 
         messages = list(getattr(conv, "message", []) or [])
@@ -233,8 +263,7 @@ async def _stream_chat(session_id: str, message: str, user_id: str) -> AsyncGene
             _, tenant = TenantService.get_by_id(tenant_id)
             llm_id = str(getattr(tenant, "llm_id", "") or "")
 
-        # Build search_config — validate rerank_id against registered providers first;
-        # fall back to no reranking if the provider isn't available in this RAGFlow build.
+        # Validate rerank provider
         rerank_id = getattr(dialog, "rerank_id", "") or ""
         if rerank_id:
             try:
@@ -262,26 +291,24 @@ async def _stream_chat(session_id: str, message: str, user_id: str) -> AsyncGene
 
         full_answer = ""
         references = []
-        # RAGFlow async_ask yields delta pieces; the final chunk has answer="" and contains references
         async for chunk in async_ask(message, kb_ids, tenant_id, chat_llm_name=llm_id or None, search_config=search_config):
             if not isinstance(chunk, dict):
                 continue
             delta = chunk.get("answer", "")
             is_final = chunk.get("final", False)
             if delta:
-                # Always treat as delta piece — append and stream to client
                 full_answer += delta
                 yield f"data: {json.dumps({'type': 'delta', 'content': delta})}\n\n"
                 await asyncio.sleep(0)
             if "reference" in chunk and chunk["reference"]:
                 references = chunk["reference"]
-            # final=True signals end of stream (answer="" on this chunk)
             if is_final:
                 break
 
+        clean_refs = _fmt_references(references)
         messages.append({"role": "assistant", "content": full_answer, "reference": references})
         ConversationService.update_by_id(session_id, {"message": messages})
-        yield f"data: {json.dumps({'type': 'done', 'content': full_answer, 'references': references})}\n\n"
+        yield f"data: {json.dumps({'type': 'done', 'answer': full_answer, 'references': clean_refs})}\n\n"
         yield "data: [DONE]\n\n"
 
     except Exception as e:
@@ -294,19 +321,19 @@ async def _stream_chat(session_id: str, message: str, user_id: str) -> AsyncGene
 async def send_message(session_id: str, req: ChatRequest, user: AuthUser):
     if req.stream:
         return StreamingResponse(
-            _stream_chat(session_id, req.message, user.id),
+            _stream_chat(session_id, req.message, user.id, user.tenant_id),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
         )
     full = ""
     refs = []
-    async for event in _stream_chat(session_id, req.message, user.id):
+    async for event in _stream_chat(session_id, req.message, user.id, user.tenant_id):
         if event.startswith("data: ") and not event.strip().endswith("[DONE]"):
             try:
                 payload = json.loads(event[6:].strip())
                 if payload.get("type") == "done":
-                    full = payload.get("content", "")
-                    refs = payload.get("references", [])
+                    full = payload.get("answer", "")
+                    refs = payload.get("references", {})
             except json.JSONDecodeError:
                 pass
     return {"answer": full, "references": refs}
