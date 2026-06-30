@@ -1645,8 +1645,13 @@ async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_conf
     chat_model_config = get_model_config_from_provider_instance(tenant_id, LLMType.CHAT, chat_llm_name)
     chat_mdl = LLMBundle(tenant_id, chat_model_config)
     if rerank_id:
-        rerank_model_config = get_model_config_from_provider_instance(tenant_id, LLMType.RERANK, rerank_id)
-        rerank_mdl = LLMBundle(tenant_id, rerank_model_config)
+        try:
+            rerank_model_config = get_model_config_from_provider_instance(tenant_id, LLMType.RERANK, rerank_id)
+            rerank_mdl = LLMBundle(tenant_id, rerank_model_config)
+        except LookupError:
+            logging.warning(f"Rerank model '{rerank_id}' not found in provider registry — reranking disabled.")
+            rerank_id = None
+            rerank_mdl = None
     max_tokens = chat_mdl.max_length
     tenant_ids = list(set([kb.tenant_id for kb in kbs]))
 

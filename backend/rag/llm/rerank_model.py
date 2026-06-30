@@ -91,6 +91,69 @@ class Base(ABC):
         return (rank - min_rank) / span
 
 
+class LocalHuggingFaceReranker(Base):
+    """Cross-encoder reranker using FlagEmbedding (BAAI/bge-reranker-v2-m3, no API key needed).
+    Falls back to transformers if FlagEmbedding is unavailable. Non-fatal on load failure."""
+    _FACTORY_NAME = "LocalHF"
+    _model_cache = {}
+
+    def __init__(self, key=None, model_name="BAAI/bge-reranker-v2-m3", **kwargs):
+        self.model_name = model_name
+        self._reranker = None
+        self._mode = None  # "flag" | "transformers" | None
+
+        if model_name not in self.__class__._model_cache:
+            # Try FlagEmbedding first (purpose-built for BGE rerankers)
+            try:
+                from FlagEmbedding import FlagReranker
+                reranker = FlagReranker(model_name, use_fp16=False)
+                self.__class__._model_cache[model_name] = ("flag", reranker)
+                logging.info(f"LocalHuggingFaceReranker: loaded '{model_name}' via FlagEmbedding")
+            except Exception as e1:
+                logging.warning(f"LocalHuggingFaceReranker: FlagEmbedding failed ({e1}), trying transformers...")
+                # Fall back to raw transformers
+                try:
+                    import torch
+                    from transformers import AutoTokenizer, AutoModelForSequenceClassification
+                    tokenizer = AutoTokenizer.from_pretrained(model_name)
+                    model = AutoModelForSequenceClassification.from_pretrained(model_name)
+                    model.eval()
+                    self.__class__._model_cache[model_name] = ("transformers", (tokenizer, model))
+                    logging.info(f"LocalHuggingFaceReranker: loaded '{model_name}' via transformers")
+                except Exception as e2:
+                    self.__class__._model_cache[model_name] = None
+                    logging.warning(f"LocalHuggingFaceReranker: failed to load '{model_name}': {e2}. Reranking disabled.")
+
+        cached = self.__class__._model_cache.get(model_name)
+        if cached:
+            self._mode, self._reranker = cached
+
+    def _compute_rank(self, query: str, texts: List) -> Tuple[np.ndarray, int]:
+        if not self._reranker:
+            return np.zeros(len(texts), dtype=float), 0
+
+        token_count = sum(len(t.split()) for t in texts)
+
+        if self._mode == "flag":
+            pairs = [[query, t] for t in texts]
+            scores = self._reranker.compute_score(pairs, normalize=False)
+            if not isinstance(scores, list):
+                scores = [scores]
+            return np.array(scores, dtype=float), token_count
+
+        # transformers fallback
+        import torch
+        tokenizer, model = self._reranker
+        pairs = [[query, t] for t in texts]
+        with torch.no_grad():
+            inputs = tokenizer(
+                pairs, padding=True, truncation=True,
+                return_tensors="pt", max_length=512
+            )
+            scores = model(**inputs, return_dict=True).logits.view(-1).float().tolist()
+        return np.array(scores, dtype=float), token_count
+
+
 class JinaRerank(Base):
     _FACTORY_NAME = "Jina"
 

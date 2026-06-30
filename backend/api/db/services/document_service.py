@@ -936,6 +936,13 @@ class DocumentService(CommonService):
                 doc_progress = doc.progress if doc and doc.progress else 0.0
                 special_task_running = False
                 priority = 0
+                # Build a set of (from_page, to_page) ranges that succeeded,
+                # so that old failed tasks for the same range (from killed runs)
+                # don't incorrectly mark the document as failed.
+                succeeded_ranges = {
+                    (t.from_page, t.to_page)
+                    for t in tsks if t.progress == 1
+                }
                 for t in tsks:
                     task_type = (t.task_type or "").lower()
                     if task_type in PIPELINE_SPECIAL_PROGRESS_FREEZE_TASK_TYPES:
@@ -943,7 +950,9 @@ class DocumentService(CommonService):
                     if 0 <= t.progress < 1:
                         finished = False
                     if t.progress == -1:
-                        bad += 1
+                        # Only count as bad if no successful retry exists for this page range
+                        if (t.from_page, t.to_page) not in succeeded_ranges:
+                            bad += 1
                     prg += t.progress if t.progress >= 0 else 0
                     if (t.progress_msg or "").strip():
                         msg.append(t.progress_msg)

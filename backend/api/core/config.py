@@ -137,19 +137,15 @@ class Settings(BaseSettings):
     @property
     def active_rerank_model(self) -> str:
         p = self.RERANK_PROVIDER.lower()
-        if p == "bge":
+        if p in ("bge", "local"):
             return self.BGE_RERANK_MODEL
-        if p == "local":
-            return self.LOCAL_RERANK_MODEL
         return ""
 
     @property
     def active_rerank_factory(self) -> str:
         p = self.RERANK_PROVIDER.lower()
-        if p == "bge":
-            return "BAAI"
-        if p == "local":
-            return "Ollama"
+        if p in ("bge", "local"):
+            return "LocalHF"
         return ""
 
     @property
