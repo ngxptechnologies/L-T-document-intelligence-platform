@@ -78,6 +78,53 @@ class GenerateReportRequest(BaseModel):
     format: str = "docx"               # docx | pdf
 
 
+def _is_table_line(line: str) -> bool:
+    return line.strip().startswith("|") and line.strip().endswith("|")
+
+
+def _is_table_separator(line: str) -> bool:
+    return _is_table_line(line) and re.match(r"^\|[-| :]+\|$", line.strip())
+
+
+def _parse_table_rows(lines: List[str]) -> List[List[str]]:
+    rows = []
+    for line in lines:
+        if _is_table_separator(line):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        rows.append(cells)
+    return rows
+
+
+def _add_docx_table(doc, table_lines: List[str]):
+    """Render a markdown table block as a proper docx table."""
+    from docx.shared import Pt, RGBColor
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+
+    rows = _parse_table_rows(table_lines)
+    if not rows:
+        return
+
+    col_count = max(len(r) for r in rows)
+    tbl = doc.add_table(rows=len(rows), cols=col_count)
+    tbl.style = "Table Grid"
+
+    for r_idx, row_cells in enumerate(rows):
+        row = tbl.rows[r_idx]
+        for c_idx, cell_text in enumerate(row_cells):
+            if c_idx >= col_count:
+                break
+            cell = row.cells[c_idx]
+            cell.text = ""
+            p = cell.paragraphs[0]
+            run = p.add_run(cell_text)
+            if r_idx == 0:  # header row — bold
+                run.bold = True
+
+    doc.add_paragraph("")
+
+
 def _build_docx(title: str, messages: list, include_refs: bool) -> str:
     """Build a .docx report and return its temp file path."""
     try:
@@ -107,11 +154,23 @@ def _build_docx(title: str, messages: list, include_refs: bool) -> str:
             run.bold = True
             run.font.color.rgb = RGBColor(0x1a, 0x56, 0xdb)
         elif role == "assistant":
-            for line in content.splitlines():
+            lines = content.splitlines()
+            i = 0
+            while i < len(lines):
+                line = lines[i]
+                # Collect consecutive table lines as one block
+                if _is_table_line(line):
+                    table_block = []
+                    while i < len(lines) and _is_table_line(lines[i]):
+                        table_block.append(lines[i])
+                        i += 1
+                    _add_docx_table(doc, table_block)
+                    continue
                 if not line.strip():
                     doc.add_paragraph("")
-                    continue
-                _md_to_docx_paragraph(doc, line)
+                else:
+                    _md_to_docx_paragraph(doc, line)
+                i += 1
             if include_refs and msg.get("reference"):
                 refs = msg["reference"]
                 sources = refs.get("sources", []) if isinstance(refs, dict) else []
@@ -172,9 +231,38 @@ def _build_pdf(title: str, messages: list, include_refs: bool) -> str:
             safe = _md_to_reportlab(content)
             story.append(Paragraph(f"Q: {safe}", style_q))
         elif role == "assistant":
-            for line in content.splitlines():
+            from reportlab.platypus import Table, TableStyle
+            from reportlab.lib import colors as rl_colors
+            lines = content.splitlines()
+            i = 0
+            while i < len(lines):
+                line = lines[i]
+                if _is_table_line(line):
+                    table_block = []
+                    while i < len(lines) and _is_table_line(lines[i]):
+                        table_block.append(lines[i])
+                        i += 1
+                    rows = _parse_table_rows(table_block)
+                    if rows:
+                        tbl = Table(rows, hAlign="LEFT")
+                        tbl.setStyle(TableStyle([
+                            ("BACKGROUND", (0, 0), (-1, 0), rl_colors.HexColor("#1a56db")),
+                            ("TEXTCOLOR", (0, 0), (-1, 0), rl_colors.white),
+                            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                            ("FONTSIZE", (0, 0), (-1, -1), 10),
+                            ("GRID", (0, 0), (-1, -1), 0.5, rl_colors.grey),
+                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [rl_colors.white, rl_colors.HexColor("#f3f4f6")]),
+                            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                            ("TOPPADDING", (0, 0), (-1, -1), 4),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                        ]))
+                        story.append(tbl)
+                        story.append(Spacer(1, 8))
+                    continue
                 if not line.strip():
                     story.append(Spacer(1, 6))
+                    i += 1
                     continue
                 h_match = re.match(r"^(#{1,4})\s+(.*)", line)
                 if h_match:
@@ -189,6 +277,7 @@ def _build_pdf(title: str, messages: list, include_refs: bool) -> str:
                     story.append(Paragraph(f"{_md_to_reportlab(line[:line.index('.')+1])} {_md_to_reportlab(text)}", style_bullet))
                 else:
                     story.append(Paragraph(_md_to_reportlab(line), style_a))
+                i += 1
             if include_refs and msg.get("reference"):
                 refs = msg["reference"]
                 sources = refs.get("sources", []) if isinstance(refs, dict) else []
