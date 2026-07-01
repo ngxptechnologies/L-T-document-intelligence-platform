@@ -9,12 +9,20 @@ from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException
+from fastapi.background import BackgroundTasks
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from api.core.deps import AuthUser
 
 router = APIRouter()
+
+
+def _cleanup(path: str):
+    """Return a BackgroundTasks that deletes the temp file after it's been sent."""
+    tasks = BackgroundTasks()
+    tasks.add_task(Path(path).unlink, missing_ok=True)
+    return tasks
 
 
 def _md_to_docx_paragraph(doc, line: str):
@@ -302,9 +310,13 @@ async def generate_report(req: GenerateReportRequest, user: AuthUser):
     if req.session_id:
         try:
             from api.db.services.conversation_service import ConversationService
+            from api.db.services.dialog_service import DialogService
             _, conv = ConversationService.get_by_id(req.session_id)
             if not conv:
                 raise HTTPException(status_code=404, detail="Session not found")
+            _, dialog = DialogService.get_by_id(str(conv.dialog_id))
+            if not dialog or str(getattr(dialog, "tenant_id", "")) != user.tenant_id:
+                raise HTTPException(status_code=403, detail="Forbidden")
             messages = list(getattr(conv, "message", []) or [])
         except HTTPException:
             raise
@@ -342,16 +354,20 @@ async def generate_report(req: GenerateReportRequest, user: AuthUser):
     docx_path = _build_docx(req.title, messages, req.include_references)
 
     if req.format == "pdf":
-        Path(docx_path).unlink(missing_ok=True)
-        pdf_path = _build_pdf(req.title, messages, req.include_references)
+        try:
+            pdf_path = _build_pdf(req.title, messages, req.include_references)
+        finally:
+            Path(docx_path).unlink(missing_ok=True)
         filename = req.title.replace(" ", "_") + ".pdf"
-        return FileResponse(pdf_path, filename=filename, media_type="application/pdf")
+        return FileResponse(pdf_path, filename=filename, media_type="application/pdf",
+                            background=_cleanup(pdf_path))
 
     filename = req.title.replace(" ", "_") + ".docx"
     return FileResponse(
         docx_path,
         filename=filename,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        background=_cleanup(docx_path),
     )
 
 
@@ -364,9 +380,13 @@ async def download_session_report(
     """Shortcut: download a session as a report directly."""
     try:
         from api.db.services.conversation_service import ConversationService
+        from api.db.services.dialog_service import DialogService
         _, conv = ConversationService.get_by_id(session_id)
         if not conv:
             raise HTTPException(status_code=404, detail="Session not found")
+        _, dialog = DialogService.get_by_id(str(conv.dialog_id))
+        if not dialog or (user and str(getattr(dialog, "tenant_id", "")) != user.tenant_id):
+            raise HTTPException(status_code=403, detail="Forbidden")
         title = getattr(conv, "name", "Chat Report")
         messages = list(getattr(conv, "message", []) or [])
     except HTTPException:
@@ -376,12 +396,16 @@ async def download_session_report(
 
     docx_path = _build_docx(title, messages, include_refs=True)
     if format == "pdf":
-        Path(docx_path).unlink(missing_ok=True)
-        pdf_path = _build_pdf(title, messages, include_refs=True)
-        return FileResponse(pdf_path, filename=f"{title}.pdf", media_type="application/pdf")
+        try:
+            pdf_path = _build_pdf(title, messages, include_refs=True)
+        finally:
+            Path(docx_path).unlink(missing_ok=True)
+        return FileResponse(pdf_path, filename=f"{title}.pdf", media_type="application/pdf",
+                            background=_cleanup(pdf_path))
 
     return FileResponse(
         docx_path,
         filename=f"{title}.docx",
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        background=_cleanup(docx_path),
     )

@@ -182,8 +182,9 @@ def get_model_config_from_provider_instance(tenant_id, model_type: str|enum.Enum
     pure_model_name, instance_name, provider_name = split_model_name(model_name)
     model_type_val = model_type if isinstance(model_type, str) else model_type.value
 
-    # LocalHF reranker runs entirely on-device — no DB provider registration needed.
-    # Also handles legacy @BAAI dialogs that were created before this provider was added.
+    # LocalHF runs entirely on-device (both embedding and reranker) — no DB provider needed.
+    # Handles: BAAI/bge-m3@default@LocalHF (embedding), BAAI/bge-reranker-v2-m3@default@LocalHF (rerank),
+    # and legacy @BAAI dialogs created before this provider was added.
     if provider_name in ("LocalHF", "BAAI"):
         return {
             "llm_factory": "LocalHF",

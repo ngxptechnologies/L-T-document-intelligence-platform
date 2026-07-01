@@ -124,38 +124,39 @@ async def list_chunks(
     try:
         from api.db.services.knowledgebase_service import KnowledgebaseService
         _, kb = KnowledgebaseService.get_by_id(project_id)
-        if not kb or str(kb.tenant_id) != user.tenant_id:
+        if not kb or not user or str(kb.tenant_id) != user.tenant_id:
             raise HTTPException(status_code=404, detail="Project not found")
 
-        import requests as _req
-        query = {"term": {"kb_id": project_id}}
-        if doc_id:
-            query = {"bool": {"must": [query, {"term": {"doc_id": doc_id}}]}}
+        from rag.nlp import search as rag_search
+        from common import settings as _cs
+        tenant_id = str(kb.tenant_id)
+        index_name = rag_search.index_name(tenant_id)
 
-        body = {
-            "query": query,
-            "from": (page - 1) * page_size,
-            "size": page_size,
-            "_source": ["chunk_id", "doc_id", "docnm_kwd", "content_with_weight", "page_num_int"],
-        }
-        from api.core.config import settings as _s
-        es_resp = _req.post(
-            f"{_s.ES_HOST}/ragflow_{project_id}/_search",
-            json=body, timeout=10,
+        filters = {"kb_id": project_id}
+        if doc_id:
+            filters["doc_id"] = doc_id
+
+        res = _cs.docStoreConn.search(
+            filters,
+            [],
+            {"kb_id": project_id},
+            index_name,
+            project_id,
+            page_size,
+            (page - 1) * page_size,
+            ["doc_id", "docnm_kwd", "content_with_weight", "page_num_int"],
         )
-        res = es_resp.json()
-        hits = res.get("hits", {})
         chunks = [
             {
-                "chunk_id": h["_id"],
-                "doc_id": h["_source"].get("doc_id", ""),
-                "doc_name": h["_source"].get("docnm_kwd", ""),
-                "content": h["_source"].get("content_with_weight", ""),
-                "page": h["_source"].get("page_num_int", [None])[0],
+                "chunk_id": c.get("id", c.get("chunk_id", "")),
+                "doc_id": c.get("doc_id", ""),
+                "doc_name": c.get("docnm_kwd", ""),
+                "content": c.get("content_with_weight", ""),
+                "page": c.get("page_num_int", [None])[0] if isinstance(c.get("page_num_int"), list) else c.get("page_num_int"),
             }
-            for h in hits.get("hits", [])
+            for c in res.get("chunks", [])
         ]
-        return {"total": hits.get("total", {}).get("value", 0), "chunks": chunks}
+        return {"total": res.get("total", len(chunks)), "chunks": chunks}
     except HTTPException:
         raise
     except Exception as e:

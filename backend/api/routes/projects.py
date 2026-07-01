@@ -138,9 +138,19 @@ async def update_project(project_id: str, req: UpdateProjectRequest, user: AuthU
 async def delete_project(project_id: str, user: AuthUser):
     try:
         from api.db.services.knowledgebase_service import KnowledgebaseService
+        from api.db.services.document_service import DocumentService
         ok, kb = KnowledgebaseService.get_by_id(project_id)
         if not ok or not kb or str(kb.tenant_id) != user.tenant_id:
             raise HTTPException(status_code=404, detail="Project not found")
+        # Delete all documents (cleans up ES chunks, tasks, images)
+        docs = DocumentService.query(kb_id=project_id, status="1")
+        for doc in docs:
+            try:
+                DocumentService.remove_document(doc, user.tenant_id)
+            except Exception as ex:
+                import logging
+                logging.warning(f"Failed to remove doc {doc.id} during project delete: {ex}")
+        # Soft-delete the KB itself
         KnowledgebaseService.update_by_id(project_id, {"status": "0"})
     except HTTPException:
         raise

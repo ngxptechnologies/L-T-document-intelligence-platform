@@ -312,7 +312,7 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
         yield "data: [DONE]\n\n"
 
     except Exception as e:
-        import traceback; traceback.print_exc()
+        import logging; logging.getLogger(__name__).exception("Stream chat error")
         yield f"data: {json.dumps({'type': 'error', 'content': str(e)})}\n\n"
         yield "data: [DONE]\n\n"
 
@@ -342,7 +342,7 @@ async def send_message(session_id: str, req: ChatRequest, user: AuthUser):
 @router.get("/chat/sessions/{session_id}/messages")
 async def get_messages(session_id: str, user: AuthUser):
     try:
-        conv = _get_conv(session_id)
+        conv = _get_conv(session_id, user.tenant_id)
         return {"session_id": session_id, "messages": getattr(conv, "message", []) or []}
     except HTTPException:
         raise

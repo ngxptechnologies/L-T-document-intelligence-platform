@@ -114,20 +114,17 @@ class Settings(BaseSettings):
         p = self.EMBEDDING_PROVIDER.lower()
         if p == "openai":
             return self.OPENAI_EMBEDDING_MODEL
-        if p == "local":
-            return self.LOCAL_EMBEDDING_MODEL   # e.g. nomic-embed-text pulled in Ollama
+        if p in ("bge", "local"):
+            return self.BGE_EMBEDDING_MODEL     # BAAI/bge-m3
         return self.OPENAI_EMBEDDING_MODEL
 
     @property
     def active_embedding_factory(self) -> str:
-        # Only factories supported by this RAGFlow build:
-        # OpenAI, Ollama, HuggingFace, SILICONFLOW, Jina, ...
-        # BAAI is NOT a supported factory — use Ollama for local BGE models.
         p = self.EMBEDDING_PROVIDER.lower()
         if p == "openai":
             return "OpenAI"
-        if p == "local":
-            return "Ollama"
+        if p in ("bge", "local"):
+            return "LocalHF"                    # LocalHuggingFaceEmbed (FlagEmbedding, free, local)
         return "OpenAI"
 
     @property

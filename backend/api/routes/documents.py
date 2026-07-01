@@ -391,9 +391,9 @@ async def reparse_document(project_id: str, doc_id: str, user: AuthUser):
 async def delete_document(project_id: str, doc_id: str, user: AuthUser):
     try:
         _get_kb(project_id, user)
-        _get_doc(doc_id, project_id)
+        doc = _get_doc(doc_id, project_id)
         from api.db.services.document_service import DocumentService
-        DocumentService.update_by_id(doc_id, {"status": "0"})
+        DocumentService.remove_document(doc, user.tenant_id)
     except HTTPException:
         raise
     except Exception as e:

@@ -41,9 +41,7 @@ async def list_users(user: AdminUser):
             for u in users
         ]
     except Exception as e:
-        import logging
-        logging.getLogger(__name__).warning(f"Failed to query users: {e}")
-        return [{"id": "admin", "username": "admin", "email": "admin@lt-assistant.com", "role": "admin"}]
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/users", status_code=status.HTTP_201_CREATED)
@@ -74,8 +72,8 @@ async def get_user(user_id: str, current_user: AuthUser):
         raise HTTPException(status_code=403, detail="Forbidden")
     try:
         from api.db.services.user_service import UserService
-        u = UserService.get_by_id(user_id)
-        if not u:
+        ok, u = UserService.get_by_id(user_id)
+        if not ok or not u:
             raise HTTPException(status_code=404, detail="User not found")
         return {"id": str(u.id), "username": u.nickname, "email": u.email, "role": getattr(u, "role", "user")}
     except HTTPException:
@@ -101,10 +99,13 @@ async def update_user(user_id: str, req: UpdateUserRequest, current_user: AuthUs
 
 @router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_user(user_id: str, current_user: AdminUser):
-    if user_id == "admin":
-        raise HTTPException(status_code=400, detail="Cannot delete admin user")
+    if user_id == "admin" or user_id == current_user.id:
+        raise HTTPException(status_code=400, detail="Cannot delete this user")
     try:
         from api.db.services.user_service import UserService
+        ok, u = UserService.get_by_id(user_id)
+        if not ok or not u:
+            raise HTTPException(status_code=404, detail="User not found")
         UserService.delete_by_id(user_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

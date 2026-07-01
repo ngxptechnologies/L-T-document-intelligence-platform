@@ -1240,6 +1240,60 @@ class RAGconEmbed(OpenAIEmbed):
         super().__init__(key, model_name, base_url)
 
 
+class LocalHuggingFaceEmbed(Base):
+    """Local embedding using FlagEmbedding BGEM3FlagModel (BAAI/bge-m3, no API key needed).
+    Falls back to sentence-transformers if FlagEmbedding unavailable. Non-fatal on load failure."""
+    _FACTORY_NAME = "LocalHF"
+    _model_cache = {}
+
+    def __init__(self, key=None, model_name="BAAI/bge-m3", **kwargs):
+        self.model_name = model_name
+        self._model = None
+        self._mode = None  # "flag" | "sentence" | None
+
+        if model_name not in self.__class__._model_cache:
+            # Try FlagEmbedding first (purpose-built for BGE, supports dense+sparse+colbert)
+            try:
+                from FlagEmbedding import BGEM3FlagModel
+                model = BGEM3FlagModel(model_name, use_fp16=False)
+                self.__class__._model_cache[model_name] = ("flag", model)
+                logging.info(f"LocalHuggingFaceEmbed: loaded '{model_name}' via FlagEmbedding")
+            except Exception as e1:
+                logging.warning(f"LocalHuggingFaceEmbed: FlagEmbedding failed ({e1}), trying sentence-transformers...")
+                try:
+                    from sentence_transformers import SentenceTransformer
+                    model = SentenceTransformer(model_name)
+                    self.__class__._model_cache[model_name] = ("sentence", model)
+                    logging.info(f"LocalHuggingFaceEmbed: loaded '{model_name}' via sentence-transformers")
+                except Exception as e2:
+                    self.__class__._model_cache[model_name] = None
+                    logging.warning(f"LocalHuggingFaceEmbed: failed to load '{model_name}': {e2}. Embedding disabled.")
+
+        cached = self.__class__._model_cache.get(model_name)
+        if cached:
+            self._mode, self._model = cached
+
+    def encode(self, texts: list):
+        if not self._model:
+            dim = 1024  # bge-m3 default dimension
+            return np.zeros((len(texts), dim), dtype=float), 0
+
+        token_count = sum(len(t.split()) for t in texts)
+
+        if self._mode == "flag":
+            output = self._model.encode(texts, batch_size=12, max_length=8192)
+            embeddings = output["dense_vecs"]
+            return np.array(embeddings, dtype=float), token_count
+
+        # sentence-transformers fallback
+        embeddings = self._model.encode(texts, batch_size=12, show_progress_bar=False)
+        return np.array(embeddings, dtype=float), token_count
+
+    def encode_queries(self, text: str):
+        embds, cnt = self.encode([text])
+        return np.array(embds[0]), cnt
+
+
 class PerplexityEmbed(Base):
     _FACTORY_NAME = "Perplexity"
 

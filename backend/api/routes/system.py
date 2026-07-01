@@ -37,12 +37,8 @@ async def system_status(user: AuthUser):
 @router.get("/system/info")
 async def system_info(user: AdminUser):
     """Detailed system info for admins."""
-    try:
-        import common.settings as _cs
-        ragflow_embd = getattr(_cs, "EMBEDDING_MDL", "") or "not configured"
-        ragflow_rerank = getattr(_cs, "RERANK_MDL", "") or "not configured"
-    except Exception:
-        ragflow_embd = ragflow_rerank = "unknown"
+    embd = settings.active_embedding_ragflow_id or "not configured"
+    rerank = settings.active_rerank_ragflow_id or "not configured"
     return {
         "app_name": settings.APP_NAME,
         "version": settings.APP_VERSION,
@@ -51,8 +47,10 @@ async def system_info(user: AdminUser):
         "llm_provider": settings.LLM_PROVIDER,
         "llm_model": settings.active_llm_model,
         "doc_engine": settings.DOC_ENGINE,
-        "ragflow_embedding_model": ragflow_embd,
-        "ragflow_rerank_model": ragflow_rerank,
+        "embedding_provider": settings.EMBEDDING_PROVIDER,
+        "embedding_model": embd,
+        "rerank_provider": settings.RERANK_PROVIDER or "disabled",
+        "rerank_model": rerank,
         "max_upload_mb": settings.MAX_UPLOAD_SIZE_MB,
     }
 
@@ -86,22 +84,46 @@ async def reindex_project(project_id: str, user: AdminUser):
     try:
         from api.db.services.knowledgebase_service import KnowledgebaseService
         from api.db.services.document_service import DocumentService
-        import redis
+        from api.db.services.task_service import TaskService
+        from api.db.db_models import Task
 
         _, kb = KnowledgebaseService.get_by_id(project_id)
         if not kb or str(kb.tenant_id) != user.tenant_id:
             raise HTTPException(status_code=404, detail="Project not found")
 
+        # Auto-update KB embedding model to current active model
+        new_embd_id = settings.active_embedding_ragflow_id
+        if kb.embd_id != new_embd_id:
+            KnowledgebaseService.update_by_id(project_id, {"embd_id": new_embd_id})
+
         docs = DocumentService.query(kb_id=project_id, status="1")
-        _pw = settings.REDIS_PASSWORD
-        _auth = f":{_pw}@" if _pw else ""
-        r = redis.from_url(f"redis://{_auth}{settings.REDIS_HOST}:{settings.REDIS_PORT}/{settings.REDIS_DB}")
+        kb_table_num_map = {}
         count = 0
+        import logging
+        from rag.nlp import search as rag_search
+        from common import settings as _cs
+        index_name = rag_search.index_name(user.tenant_id)
         for d in docs:
-            r.xadd("te.0.common", {"doc_id": str(d.id), "kb_id": project_id, "action": "parse"})
-            DocumentService.update_by_id(str(d.id), {"run": "0", "progress": 0, "progress_msg": ""})
-            count += 1
-        return {"message": f"Queued {count} documents for re-indexing"}
+            doc_id = str(d.id)
+            doc_dict = d.__data__.copy()
+            doc_dict["id"] = doc_id
+            doc_dict["kb_id"] = str(d.kb_id)
+            # Clear old ES chunks to avoid duplicates
+            try:
+                _cs.docStoreConn.delete({"doc_id": doc_id}, index_name, str(d.kb_id))
+            except Exception as ex:
+                logging.warning(f"Failed to clear ES chunks for doc {doc_id}: {ex}")
+            # Reset document state
+            DocumentService.update_by_id(doc_id, {"run": "0", "progress": 0.0, "progress_msg": "", "chunk_num": 0, "token_num": 0})
+            # Delete old tasks so queue_tasks creates fresh ones
+            TaskService.filter_delete([Task.doc_id == doc_id])
+            try:
+                DocumentService.run(user.tenant_id, doc_dict, kb_table_num_map)
+                count += 1
+            except Exception as ex:
+                logging.warning(f"Failed to queue doc {doc_id}: {ex}")
+
+        return {"message": f"Queued {count} documents for re-indexing with embedding model '{new_embd_id}'"}
     except HTTPException:
         raise
     except Exception as e:
