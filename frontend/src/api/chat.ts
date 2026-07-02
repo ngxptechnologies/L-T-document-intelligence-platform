@@ -42,6 +42,9 @@ export const chatApi = {
   getSession: (sessionId: string) =>
     api.get<ChatSession & { messages: Message[] }>(`/chat/sessions/${sessionId}`).then((r) => r.data),
 
+  renameSession: (sessionId: string, title: string) =>
+    api.put<ChatSession>(`/chat/sessions/${sessionId}`, { title }).then((r) => r.data),
+
   deleteSession: (sessionId: string) =>
     api.delete(`/chat/sessions/${sessionId}`),
 

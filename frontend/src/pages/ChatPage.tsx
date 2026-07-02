@@ -172,6 +172,8 @@ export default function ChatPage() {
   const [streaming, setStreaming] = useState(false)
   const [downloadingReport, setDownloadingReport] = useState<'docx' | 'pdf' | null>(null)
   const [downloadError, setDownloadError] = useState('')
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameValue, setRenameValue] = useState('')
   const [activeSession, setActiveSession] = useState<string | null>(sessionId ?? null)
 
   // All sessions — filter to this project on client side
@@ -224,6 +226,14 @@ export default function ChatPage() {
         setMessages([])
         navigate(`/projects/${projectId}/chat`, { replace: true })
       }
+    },
+  })
+
+  const renameSessionMutation = useMutation({
+    mutationFn: ({ sid, title }: { sid: string; title: string }) => chatApi.renameSession(sid, title),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['sessions'] })
+      setRenamingId(null)
     },
   })
 
@@ -338,7 +348,9 @@ export default function ChatPage() {
                 <p className="text-slate-600 text-xs mt-0.5">Click New Chat to start</p>
               </div>
             ) : (
-              sessions.map((s) => (
+              sessions.map((s) => {
+                const isRenaming = renamingId === s.id
+                return (
                 <div
                   key={s.id}
                   className={`mx-2 mb-1 rounded-xl transition-all group relative ${
@@ -347,37 +359,79 @@ export default function ChatPage() {
                       : 'hover:bg-slate-700/50 border border-transparent'
                   }`}
                 >
-                  <button
-                    onClick={() => {
-                      setActiveSession(s.id)
-                      navigate(`/projects/${projectId}/chat/${s.id}`)
-                    }}
-                    className="w-full text-left px-3 py-2.5"
-                  >
-                    <div className={`text-sm truncate font-medium ${activeSession === s.id ? 'text-white' : 'text-slate-300'}`}>
-                      {s.title || 'Chat'}
+                  {isRenaming ? (
+                    <div className="px-3 py-2.5">
+                      <input
+                        autoFocus
+                        value={renameValue}
+                        onChange={(e) => setRenameValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && renameValue.trim()) {
+                            renameSessionMutation.mutate({ sid: s.id, title: renameValue.trim() })
+                          } else if (e.key === 'Escape') {
+                            setRenamingId(null)
+                          }
+                        }}
+                        onBlur={() => {
+                          if (renameValue.trim() && renameValue.trim() !== s.title) {
+                            renameSessionMutation.mutate({ sid: s.id, title: renameValue.trim() })
+                          } else {
+                            setRenamingId(null)
+                          }
+                        }}
+                        className="w-full bg-slate-900 border border-primary-500 rounded-lg px-2 py-1 text-sm text-white outline-none"
+                      />
                     </div>
-                    <div className="flex items-center justify-between mt-0.5">
-                      <span className="text-[10px] text-slate-500">
-                        {s.message_count} messages
-                      </span>
-                      <span className="text-[10px] text-slate-600">
-                        {formatSessionTime(s.updated_at)}
-                      </span>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        setActiveSession(s.id)
+                        navigate(`/projects/${projectId}/chat/${s.id}`)
+                      }}
+                      className="w-full text-left px-3 py-2.5"
+                    >
+                      <div className={`text-sm truncate font-medium pr-10 ${activeSession === s.id ? 'text-white' : 'text-slate-300'}`}>
+                        {s.title || 'Chat'}
+                      </div>
+                      <div className="flex items-center justify-between mt-0.5">
+                        <span className="text-[10px] text-slate-500">
+                          {s.message_count} messages
+                        </span>
+                        <span className="text-[10px] text-slate-600">
+                          {formatSessionTime(s.updated_at)}
+                        </span>
+                      </div>
+                    </button>
+                  )}
+                  {!isRenaming && (
+                    <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-all">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setRenamingId(s.id)
+                          setRenameValue(s.title || '')
+                        }}
+                        className="p-1 rounded text-slate-600 hover:text-white"
+                        title="Rename chat"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                        </svg>
+                      </button>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); deleteSessionMutation.mutate(s.id) }}
+                        className="p-1 rounded text-slate-600 hover:text-red-400"
+                        title="Delete chat"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                        </svg>
+                      </button>
                     </div>
-                  </button>
-                  {/* Delete button */}
-                  <button
-                    onClick={(e) => { e.stopPropagation(); deleteSessionMutation.mutate(s.id) }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-slate-600 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-all"
-                    title="Delete chat"
-                  >
-                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                    </svg>
-                  </button>
+                  )}
                 </div>
-              ))
+                )
+              })
             )}
           </div>
 

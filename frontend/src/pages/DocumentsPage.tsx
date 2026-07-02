@@ -5,15 +5,22 @@ import { documentsApi, Document } from '@/api/documents'
 import { getErrorMessage } from '@/api/client'
 import Layout from '@/components/Layout'
 
+// Codes match common/constants.py TaskStatus (StrEnum) exactly:
+// UNSTART="0", RUNNING="1", CANCEL="2", DONE="3", FAIL="4".
+// A prior version of this map had DONE/FAIL swapped ('2'=Ready, '3'=Failed), which caused every
+// successfully parsed document to display as "Failed"/"Partially parsed" — chunk_num was always
+// correct because that updates through a separate path; only this status label was wrong.
 const STATUS_CONFIG: Record<string, { label: string; color: string; dot: string }> = {
-  '0':     { label: 'Queued',  color: 'text-amber-700 bg-amber-50 border-amber-200',  dot: 'bg-amber-400' },
-  '1':     { label: 'Parsing', color: 'text-blue-700 bg-blue-50 border-blue-200',    dot: 'bg-blue-500' },
-  '2':     { label: 'Ready',   color: 'text-emerald-700 bg-emerald-50 border-emerald-200', dot: 'bg-emerald-500' },
-  '3':     { label: 'Failed',  color: 'text-red-700 bg-red-50 border-red-200',       dot: 'bg-red-500' },
-  pending: { label: 'Queued',  color: 'text-amber-700 bg-amber-50 border-amber-200',  dot: 'bg-amber-400' },
-  running: { label: 'Parsing', color: 'text-blue-700 bg-blue-50 border-blue-200',    dot: 'bg-blue-500' },
-  done:    { label: 'Ready',   color: 'text-emerald-700 bg-emerald-50 border-emerald-200', dot: 'bg-emerald-500' },
-  failed:  { label: 'Failed',  color: 'text-red-700 bg-red-50 border-red-200',       dot: 'bg-red-500' },
+  '0':      { label: 'Queued',    color: 'text-amber-700 bg-amber-50 border-amber-200',   dot: 'bg-amber-400' },
+  '1':      { label: 'Parsing',   color: 'text-blue-700 bg-blue-50 border-blue-200',      dot: 'bg-blue-500' },
+  '2':      { label: 'Cancelled', color: 'text-slate-600 bg-slate-50 border-slate-200',   dot: 'bg-slate-400' },
+  '3':      { label: 'Ready',     color: 'text-emerald-700 bg-emerald-50 border-emerald-200', dot: 'bg-emerald-500' },
+  '4':      { label: 'Failed',    color: 'text-red-700 bg-red-50 border-red-200',         dot: 'bg-red-500' },
+  unstart:  { label: 'Queued',    color: 'text-amber-700 bg-amber-50 border-amber-200',   dot: 'bg-amber-400' },
+  running:  { label: 'Parsing',   color: 'text-blue-700 bg-blue-50 border-blue-200',      dot: 'bg-blue-500' },
+  cancel:   { label: 'Cancelled', color: 'text-slate-600 bg-slate-50 border-slate-200',   dot: 'bg-slate-400' },
+  done:     { label: 'Ready',     color: 'text-emerald-700 bg-emerald-50 border-emerald-200', dot: 'bg-emerald-500' },
+  fail:     { label: 'Failed',    color: 'text-red-700 bg-red-50 border-red-200',         dot: 'bg-red-500' },
 }
 
 type FileKind = 'document' | 'spreadsheet' | 'presentation' | 'image' | 'drawing'
@@ -53,7 +60,7 @@ function FileTypeIcon({ ext }: { ext: string }) {
 }
 
 function isFailedStatus(status: string) {
-  return ['3', 'failed'].includes(status)
+  return ['4', 'fail', 'failed'].includes(status)
 }
 
 function formatBytes(bytes: number) {
@@ -143,7 +150,7 @@ export default function DocumentsPage() {
     if (files.length) uploadFiles(files)
   }, [projectId])
 
-  const readyCount = (docs as Document[]).filter(d => ['2', 'done'].includes(d.status)).length
+  const readyCount = (docs as Document[]).filter(d => ['3', 'done'].includes(d.status)).length
   const parsingCount = (docs as Document[]).filter(d => ['0', '1', 'pending', 'running'].includes(d.status)).length
   const failedCount = (docs as Document[]).filter(d => isFailedStatus(d.status)).length
 
@@ -359,15 +366,15 @@ export default function DocumentsPage() {
                                 )}
                               </button>
                             )}
-                            <a
-                              href={documentsApi.downloadUrl(projectId!, d.id)}
+                            <button
+                              onClick={() => documentsApi.download(projectId!, d.id, d.name).catch((err) => setUploadError(getErrorMessage(err, 'Download failed')))}
                               title="Download"
                               className="p-1.5 rounded-lg text-slate-400 hover:text-primary-600 hover:bg-primary-50 transition-colors"
                             >
                               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                               </svg>
-                            </a>
+                            </button>
                             <button
                               onClick={() => deleteMutation.mutate({ docId: d.id })}
                               title="Delete document"

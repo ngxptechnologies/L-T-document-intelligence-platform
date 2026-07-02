@@ -303,7 +303,13 @@ async def upload_document(
     try:
         from api.db.services.document_service import DocumentService
         effective_parser = parser_id if parser_id and parser_id not in ("", "string") else _auto_parser_id(final_name, getattr(kb, "parser_id", "naive"))
-        DocumentService.save(**{
+        # Use DocumentService.insert(), not .save() — insert() also calls
+        # KnowledgebaseService.atomic_increase_doc_num_by_id() to keep the project's document
+        # count in sync. .save() only inserts the row, silently leaving doc_num at 0 forever
+        # (while chunk_num updates fine through a separate path during embedding) — that
+        # mismatch is exactly why the Projects page always showed "0 documents" despite chunks
+        # being present, and why deleting documents could even push the count negative.
+        DocumentService.insert({
             "id": doc_id,
             "kb_id": project_id,
             "created_by": user.id,

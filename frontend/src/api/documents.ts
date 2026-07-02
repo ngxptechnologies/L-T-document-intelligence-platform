@@ -1,4 +1,5 @@
 import { api } from './client'
+import { useAuthStore } from '@/store/auth'
 
 export interface Document {
   id: string
@@ -35,6 +36,23 @@ export const documentsApi = {
   delete: (projectId: string, docId: string) =>
     api.delete(`/projects/${projectId}/documents/${docId}`),
 
-  downloadUrl: (projectId: string, docId: string) =>
-    `/api/v1/projects/${projectId}/documents/${docId}/download`,
+  // A plain <a href> to this endpoint fails with "Not authenticated" — the browser navigates
+  // without attaching the JWT header. Fetch the file with the auth header instead and trigger
+  // the download from a blob.
+  download: async (projectId: string, docId: string, filename: string) => {
+    const token = useAuthStore.getState().token
+    const res = await fetch(`/api/v1/projects/${projectId}/documents/${docId}/download`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`)
+    const blob = await res.blob()
+    const url = window.URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.URL.revokeObjectURL(url)
+  },
 }

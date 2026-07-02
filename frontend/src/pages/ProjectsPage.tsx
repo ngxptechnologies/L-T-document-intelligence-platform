@@ -13,19 +13,28 @@ function StatPill({ label, value }: { label: string; value: number }) {
   )
 }
 
-function ProjectCard({ p, onChat, onDocs, onDelete }: {
+function ProjectCard({ p, onChat, onDocs, onDelete, onRename }: {
   p: Project
   onChat: () => void
   onDocs: () => void
   onDelete: () => void
+  onRename: (name: string) => void
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [renameValue, setRenameValue] = useState(p.name)
 
   const initials = p.name
     .split(/\s+/)
     .map((w: string) => w[0]?.toUpperCase())
     .slice(0, 2)
     .join('')
+
+  function commitRename() {
+    const trimmed = renameValue.trim()
+    if (trimmed && trimmed !== p.name) onRename(trimmed)
+    setRenaming(false)
+  }
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-card hover:shadow-card-hover transition-all duration-200 flex flex-col group">
@@ -39,9 +48,27 @@ function ProjectCard({ p, onChat, onDocs, onDelete }: {
             {initials || '#'}
           </div>
           <div className="flex-1 min-w-0">
-            <h3 className="font-semibold text-slate-900 text-base truncate group-hover:text-primary-700 transition-colors">
-              {p.name}
-            </h3>
+            {renaming ? (
+              <input
+                autoFocus
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitRename()
+                  else if (e.key === 'Escape') { setRenameValue(p.name); setRenaming(false) }
+                }}
+                onBlur={commitRename}
+                className="w-full font-semibold text-slate-900 text-base border border-primary-300 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-primary-500"
+              />
+            ) : (
+              <h3
+                onClick={() => { setRenameValue(p.name); setRenaming(true) }}
+                title="Click to rename"
+                className="font-semibold text-slate-900 text-base truncate group-hover:text-primary-700 transition-colors cursor-text"
+              >
+                {p.name}
+              </h3>
+            )}
             {p.description ? (
               <p className="text-slate-500 text-sm mt-0.5 line-clamp-2 leading-relaxed">{p.description}</p>
             ) : (
@@ -139,6 +166,11 @@ export default function ProjectsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['projects'] }),
   })
 
+  const renameMutation = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => projectsApi.update(id, { name }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['projects'] }),
+  })
+
   const totalDocs = (projects as Project[]).reduce((s, p) => s + Math.max(0, p.doc_count ?? 0), 0)
   const totalChunks = (projects as Project[]).reduce((s, p) => s + Math.max(0, p.chunk_count ?? 0), 0)
 
@@ -213,6 +245,7 @@ export default function ProjectsPage() {
               onChat={() => navigate(`/projects/${p.id}/chat`)}
               onDocs={() => navigate(`/projects/${p.id}/documents`)}
               onDelete={() => deleteMutation.mutate(p.id)}
+              onRename={(name) => renameMutation.mutate({ id: p.id, name })}
             />
           ))}
         </div>
@@ -243,7 +276,7 @@ export default function ProjectsPage() {
                   onChange={(e) => setName(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && name.trim() && createMutation.mutate({ name: name.trim(), description })}
                   className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:ring-2 focus:ring-primary-500 focus:border-transparent outline-none"
-                  placeholder="e.g. Mumbai Metro Phase 3"
+                  placeholder="e.g. Construction Documents Phase 2"
                   autoFocus
                 />
               </div>

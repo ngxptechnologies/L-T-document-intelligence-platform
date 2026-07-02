@@ -31,6 +31,10 @@ class CreateSessionRequest(BaseModel):
     similarity_threshold: Optional[float] = 0.2
 
 
+class RenameSessionRequest(BaseModel):
+    title: str
+
+
 class ChatRequest(BaseModel):
     message: str
     stream: bool = True
@@ -277,6 +281,26 @@ async def get_session(session_id: str, user: AuthUser):
         dialog = _get_dialog(str(conv.dialog_id), user.tenant_id)
         project_ids = _kb_ids_from_dialog(dialog)
         return {**_fmt_session(conv, project_ids=project_ids), "messages": getattr(conv, "message", []) or []}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/chat/sessions/{session_id}")
+async def rename_session(session_id: str, req: RenameSessionRequest, user: AuthUser):
+    try:
+        from api.db.services.conversation_service import ConversationService
+        from api.db.services.dialog_service import DialogService
+        conv = _get_conv(session_id, user.tenant_id)
+        title = req.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="Title cannot be empty")
+        ConversationService.update_by_id(session_id, {"name": title})
+        ok, dialog = DialogService.get_by_id(str(conv.dialog_id))
+        project_ids = _kb_ids_from_dialog(dialog) if ok and dialog else []
+        ok, conv = ConversationService.get_by_id(session_id)
+        return _fmt_session(conv, project_ids=project_ids)
     except HTTPException:
         raise
     except Exception as e:
