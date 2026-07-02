@@ -183,7 +183,7 @@ export default function LoginPage() {
           </form>
 
           <p className="text-xs text-slate-400 text-center mt-8 border-t border-slate-100 pt-5">
-            Contact your administrator if you need access.
+            contact your administrator if you need access.
           </p>
         </div>
       </div>

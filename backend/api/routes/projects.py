@@ -47,6 +47,24 @@ class UpdateProjectRequest(BaseModel):
     vector_similarity_weight: Optional[float] = None
 
 
+def _ready_doc_count(kb_id: str) -> int:
+    """Count documents actually finished parsing (TaskStatus.DONE = "3"), not just uploaded.
+
+    kb.doc_num (used previously) only tracks how many document rows were ever created for the
+    KB — it doesn't reflect whether parsing/embedding actually completed, so a project with 3
+    uploaded-but-still-parsing (or failed) files showed "3 documents" even though 0 were usable
+    for chat. Querying the real, current status directly from the documents table keeps this
+    number accurate and always in sync with the DB, matching what the Documents page itself
+    shows as "Ready".
+    """
+    from api.db.services.document_service import DocumentService
+    from common.constants import TaskStatus
+    try:
+        return len(DocumentService.query(kb_id=kb_id, status="1", run=TaskStatus.DONE.value))
+    except Exception:
+        return 0
+
+
 def _fmt_project(kb) -> dict:
     return {
         "id": str(kb.id),
@@ -54,7 +72,7 @@ def _fmt_project(kb) -> dict:
         "description": getattr(kb, "description", ""),
         "language": getattr(kb, "language", "English"),
         "parser_id": kb.parser_id,
-        "doc_count": getattr(kb, "doc_num", 0),
+        "doc_count": _ready_doc_count(str(kb.id)),
         "chunk_count": getattr(kb, "chunk_num", 0),
         "token_count": getattr(kb, "token_num", 0),
         "similarity_threshold": getattr(kb, "similarity_threshold", 0.2),
