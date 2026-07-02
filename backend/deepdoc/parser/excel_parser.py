@@ -285,7 +285,8 @@ class RAGFlowExcelParser:
                 for i, c in enumerate(r):
                     if c.value is None or str(c.value).strip() == "":
                         continue
-                    t = str(ti[i].value) if i < len(ti) else ""
+                    header_val = ti[i].value if i < len(ti) else None
+                    t = str(header_val) if header_val is not None and str(header_val).strip() != "" else ""
                     t += ("：" if t else "") + str(c.value)
                     fields.append(t)
                 if not fields:
