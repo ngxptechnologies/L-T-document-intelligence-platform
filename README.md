@@ -8,53 +8,92 @@ backend/   ← FastAPI + RAGFlow pipeline (Python)
 frontend/  ← React + Vite + TypeScript + Tailwind
 ```
 
+---
+
+## Screenshots
+
+### 1. Login Page
+![Login Page](docs/assets/login.png)
+
+### 2. Projects Dashboard
+![Projects Dashboard](docs/assets/projects.png)
+
+### 3. Chat Workspace
+![Chat Workspace](docs/assets/chat.png)
+
+---
+
 ## Quick Start
 
-### 1. Start infrastructure (Docker)
+### 1. Start Infrastructure (Docker)
 
+To run the required database, search engine, and task queue:
 ```bash
 cd backend/docker
-docker compose -f docker-compose-lt.yml up -d
-# Starts: Elasticsearch (port 9200) + Redis (port 6379)
+docker compose -f docker-compose-lt.yml up -d elasticsearch redis mysql
+# Starts: Elasticsearch (port 9200) + Redis (port 6379) + MySQL (port 3306)
 ```
 
-### 2. Backend
+### 2. Backend Setup & Run
+
+Navigate to the `backend` folder and follow these steps to configure and run the services:
 
 ```bash
 cd backend
 
-# Configure environment
+# Configure environment variables
+# Copy .env.example to .env if you haven't already
 cp .env.example .env
-# Edit .env — set ADMIN_PASSWORD, LLM_PROVIDER, any API keys
+# Edit .env — set ADMIN_PASSWORD, LLM_PROVIDER, database credentials, and API keys
 
 # Install Python dependencies
-pip install uv
-uv pip install --system fastapi[all] uvicorn[standard] pydantic-settings \
-    python-jose[cryptography] passlib[bcrypt] peewee redis \
-    elasticsearch litellm python-docx python-multipart httpx
-
-# Run (development)
-PYTHONPATH=. uvicorn api.main:app --reload --port 8000
+pip install -r requirements.txt
 ```
 
-API docs → http://localhost:8000/docs
+#### Run the API Server
+* **On Windows (PowerShell)**:
+  ```powershell
+  $env:PYTHONPATH="."
+  uvicorn api.main:app --reload --port 8000
+  ```
+* **On Linux / macOS**:
+  ```bash
+  PYTHONPATH=. uvicorn api.main:app --reload --port 8000
+  ```
 
-### 3. Frontend
+Interactive API documentation will be available at → http://localhost:8000/docs
 
+#### Run the Task Executor (Required for document parsing/chunking)
+* **On Windows (PowerShell)**:
+  ```powershell
+  $env:PYTHONPATH="."
+  python -m rag.svr.task_executor
+  ```
+* **On Linux / macOS**:
+  ```bash
+  PYTHONPATH=. python -m rag.svr.task_executor
+  ```
+
+---
+
+### 3. Frontend Setup & Run
+
+To run the user interface:
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
 
-App → http://localhost:5173
-Login → `admin` / `admin@123` (change in `backend/.env`)
+* App will be running at → http://localhost:5173
+* Login credentials (default): `admin` / `admin@123` (change in `backend/.env`)
 
 ---
 
-## LLM Provider
+## Configuration Settings
 
-Set `LLM_PROVIDER` in `backend/.env`:
+### LLM Provider
+Set the `LLM_PROVIDER` in `backend/.env`:
 
 | Value    | Model                        | Required env var         |
 |----------|------------------------------|--------------------------|
@@ -63,9 +102,8 @@ Set `LLM_PROVIDER` in `backend/.env`:
 | `groq`   | llama-3.1-70b (configurable) | `GROQ_API_KEY`           |
 | `gemini` | Gemini 1.5 Flash             | `GEMINI_API_KEY`         |
 
-## Database
-
-Set `DB_TYPE` in `backend/.env`:
+### Database
+Set the `DB_TYPE` in `backend/.env`:
 
 | Value        | Use case              |
 |--------------|-----------------------|
@@ -73,19 +111,28 @@ Set `DB_TYPE` in `backend/.env`:
 | `mysql`      | Production            |
 | `postgresql` | Production            |
 
+---
+
 ## Supported File Types
 
-PDF, DOCX, XLSX, PPTX, TXT, MD, CSV, HTML, PNG, JPG, **DWG, DXF** (CAD files auto-converted to PDF via LibreOffice)
+* **Standard Documents**: PDF, DOCX, XLSX, PPTX, TXT, MD, CSV, HTML, EPUB
+* **Media & Audio**: PNG, JPG, JPEG, GIF, WAV, MP3, AAC, FLAC, MP4, AVI, MKV
+* **CAD Files**: **DWG, DXF** (automatically converted to PDF via LibreOffice integration)
+* **Emails**: EML, MSG
+
+---
 
 ## Architecture
 
 ```
-React frontend → FastAPI (backend/) → RAGFlow pipeline (rag/, deepdoc/, agent/)
+React frontend → FastAPI (backend/) ──→ RAGFlow pipeline (rag/, deepdoc/, agent/)
                        │
-                Elasticsearch   ← hybrid BM25 + dense vector search
-                Redis           ← document parse task queue
-                SQLite/MySQL    ← metadata (users, projects, documents, sessions)
+                 Elasticsearch   ← hybrid BM25 + dense vector search
+                 Redis           ← document parse task queue
+                 MySQL / SQLite  ← metadata (users, projects, documents, sessions)
 ```
+
+---
 
 ## API Endpoints (40 total)
 
