@@ -56,13 +56,13 @@ function ProjectCard({ p, onChat, onDocs, onDelete }: {
             <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
             </svg>
-            <span className="font-semibold text-slate-700">{p.doc_count ?? 0}</span> documents
+            <span className="font-semibold text-slate-700">{Math.max(0, p.doc_count ?? 0)}</span> documents
           </div>
           <div className="flex items-center gap-1.5 text-xs text-slate-500">
             <svg className="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 10h16M4 14h16M4 18h16" />
             </svg>
-            <span className="font-semibold text-slate-700">{p.chunk_count ?? 0}</span> chunks
+            <span className="font-semibold text-slate-700">{Math.max(0, p.chunk_count ?? 0)}</span> chunks
           </div>
         </div>
       </div>
@@ -139,8 +139,8 @@ export default function ProjectsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['projects'] }),
   })
 
-  const totalDocs = (projects as Project[]).reduce((s, p) => s + (p.doc_count ?? 0), 0)
-  const totalChunks = (projects as Project[]).reduce((s, p) => s + (p.chunk_count ?? 0), 0)
+  const totalDocs = (projects as Project[]).reduce((s, p) => s + Math.max(0, p.doc_count ?? 0), 0)
+  const totalChunks = (projects as Project[]).reduce((s, p) => s + Math.max(0, p.chunk_count ?? 0), 0)
 
   return (
     <Layout>

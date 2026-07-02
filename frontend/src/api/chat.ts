@@ -86,7 +86,20 @@ export const chatApi = {
     return () => ctrl.abort()
   },
 
-  downloadReport: (sessionId: string, format: 'docx' | 'pdf' = 'docx') => {
-    window.location.href = `/api/v1/reports/session/${sessionId}?format=${format}`
+  downloadReport: async (sessionId: string, format: 'docx' | 'pdf' = 'docx') => {
+    const token = useAuthStore.getState().token
+    const res = await fetch(`/api/v1/reports/session/${sessionId}?format=${format}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`)
+    const blob = await res.blob()
+    const url = window.URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `chat-report-${sessionId}.${format}`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.URL.revokeObjectURL(url)
   },
 }

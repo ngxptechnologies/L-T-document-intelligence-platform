@@ -32,8 +32,11 @@ function formatBytes(bytes: number) {
   return `${(bytes / 1048576).toFixed(1)} MB`
 }
 
-function StatusBadge({ status, progress }: { status: string; progress: number }) {
-  const cfg = STATUS_CONFIG[status] ?? { label: status, color: 'text-slate-600 bg-slate-50 border-slate-200', dot: 'bg-slate-400' }
+function StatusBadge({ status, progress, chunkCount }: { status: string; progress: number; chunkCount: number }) {
+  const partial = isFailedStatus(status) && chunkCount > 0
+  const cfg = partial
+    ? { label: 'Partially parsed', color: 'text-amber-700 bg-amber-50 border-amber-200', dot: 'bg-amber-500' }
+    : STATUS_CONFIG[status] ?? { label: status, color: 'text-slate-600 bg-slate-50 border-slate-200', dot: 'bg-slate-400' }
   const isActive = ['0', '1', 'pending', 'running'].includes(status)
   return (
     <div className="space-y-1.5">
@@ -278,7 +281,7 @@ export default function DocumentsPage() {
                         </td>
                         <td className="px-5 py-3.5 text-slate-500 text-sm tabular-nums">{formatBytes(d.size)}</td>
                         <td className="px-5 py-3.5">
-                          <StatusBadge status={d.status} progress={d.progress} />
+                          <StatusBadge status={d.status} progress={d.progress} chunkCount={d.chunk_count} />
                         </td>
                         <td className="px-5 py-3.5 text-slate-500 text-sm tabular-nums">{d.chunk_count || '—'}</td>
                         <td className="px-5 py-3.5">

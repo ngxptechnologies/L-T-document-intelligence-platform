@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { chatApi, ChatSession, Message, References } from '@/api/chat'
+import { getErrorMessage } from '@/api/client'
 import { useAuthStore } from '@/store/auth'
 import Layout from '@/components/Layout'
 
@@ -51,6 +52,39 @@ function TypingIndicator() {
   )
 }
 
+function SourceCard({ src }: { src: References['sources'][number] }) {
+  const [hovered, setHovered] = useState(false)
+  return (
+    <div
+      className="bg-slate-50 border border-slate-200 rounded-xl p-3 relative"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <div className="flex items-center justify-between mb-1.5">
+        <span className="text-xs font-semibold text-slate-600 truncate max-w-[200px]">
+          📄 {src.document_name}
+        </span>
+        <span className="text-[10px] text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded-md ml-2 flex-shrink-0">
+          {Math.round(src.similarity * 100)}% match
+        </span>
+      </div>
+      <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">{src.content}</p>
+
+      {hovered && (
+        <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-slate-200 rounded-xl p-3 shadow-modal animate-fade-in max-h-64 overflow-y-auto scrollbar-thin">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-xs font-semibold text-slate-700">📄 {src.document_name}</span>
+            <span className="text-[10px] text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded-md ml-2 flex-shrink-0">
+              {Math.round(src.similarity * 100)}% match
+            </span>
+          </div>
+          <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap">{src.content}</p>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function ReferencesPanel({ refs }: { refs: References }) {
   const [open, setOpen] = useState(false)
   if (!refs || refs.total === 0) return null
@@ -76,17 +110,7 @@ function ReferencesPanel({ refs }: { refs: References }) {
       {open && (
         <div className="mt-2 space-y-2 animate-slide-up">
           {refs.sources.slice(0, 5).map((src, i) => (
-            <div key={src.id || i} className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-xs font-semibold text-slate-600 truncate max-w-[200px]">
-                  📄 {src.document_name}
-                </span>
-                <span className="text-[10px] text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded-md ml-2 flex-shrink-0">
-                  {Math.round(src.similarity * 100)}% match
-                </span>
-              </div>
-              <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">{src.content}</p>
-            </div>
+            <SourceCard key={src.id || i} src={src} />
           ))}
           {refs.total > 5 && (
             <p className="text-xs text-slate-400 pl-1">+{refs.total - 5} more sources</p>
@@ -99,6 +123,30 @@ function ReferencesPanel({ refs }: { refs: References }) {
 
 interface LocalMessage extends Message {
   _refs?: References
+}
+
+// Historical messages store the raw (uncleaned) reference payload from the backend —
+// mirrors api/routes/chat.py's _fmt_references so sources still show after reloading a session.
+function normalizeRefs(raw: unknown): References | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const r = raw as Record<string, unknown>
+  const chunks = Array.isArray(r.chunks) ? r.chunks : []
+  const sources = chunks.map((c: Record<string, unknown>) => ({
+    id: String(c.id ?? ''),
+    content: String(c.content ?? ''),
+    document_id: String(c.document_id ?? ''),
+    document_name: String(c.document_name ?? ''),
+    similarity: Number(c.similarity ?? 0),
+  }))
+  const docAggsRaw = Array.isArray(r.doc_aggs) ? r.doc_aggs : []
+  const doc_aggs = docAggsRaw.map((d: Record<string, unknown>) => ({
+    document_id: String(d.doc_id ?? d.document_id ?? ''),
+    document_name: String(d.doc_name ?? d.document_name ?? ''),
+    chunk_count: Number(d.count ?? d.chunk_count ?? 0),
+  }))
+  const total = typeof r.total === 'number' ? r.total : sources.length
+  if (total === 0 && sources.length === 0) return undefined
+  return { total, sources, doc_aggs }
 }
 
 // ── component ──────────────────────────────────────────────────────────────
@@ -114,6 +162,8 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<LocalMessage[]>([])
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
+  const [downloadingReport, setDownloadingReport] = useState(false)
+  const [downloadError, setDownloadError] = useState('')
   const [activeSession, setActiveSession] = useState<string | null>(sessionId ?? null)
 
   // All sessions — filter to this project on client side
@@ -135,7 +185,12 @@ export default function ChatPage() {
   })
 
   useEffect(() => {
-    if (sessionData?.messages) setMessages(sessionData.messages)
+    if (sessionData?.messages) {
+      setMessages(sessionData.messages.map((m): LocalMessage => ({
+        ...m,
+        _refs: m.role === 'assistant' ? normalizeRefs(m.reference) : undefined,
+      })))
+    }
   }, [sessionData])
 
   useEffect(() => {
@@ -205,6 +260,19 @@ export default function ChatPage() {
         setStreaming(false)
       },
     )
+  }
+
+  async function handleDownloadReport() {
+    if (!activeSession || downloadingReport) return
+    setDownloadError('')
+    setDownloadingReport(true)
+    try {
+      await chatApi.downloadReport(activeSession, 'docx')
+    } catch (err) {
+      setDownloadError(getErrorMessage(err, 'Failed to export report'))
+    } finally {
+      setDownloadingReport(false)
+    }
   }
 
   function handleKeyDown(e: React.KeyboardEvent) {
@@ -308,14 +376,25 @@ export default function ChatPage() {
           {/* Download button at sidebar bottom */}
           {activeSession && (
             <div className="p-3 border-t border-slate-700/50">
+              {downloadError && (
+                <p className="text-[10px] text-red-400 mb-1.5 px-1">{downloadError}</p>
+              )}
               <button
-                onClick={() => chatApi.downloadReport(activeSession, 'docx')}
-                className="w-full flex items-center justify-center gap-2 text-xs text-slate-400 hover:text-white py-2 rounded-xl hover:bg-slate-700/50 transition-colors"
+                onClick={handleDownloadReport}
+                disabled={downloadingReport}
+                className="w-full flex items-center justify-center gap-2 text-xs text-slate-400 hover:text-white py-2 rounded-xl hover:bg-slate-700/50 transition-colors disabled:opacity-50"
               >
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                </svg>
-                Export as Word
+                {downloadingReport ? (
+                  <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                  </svg>
+                ) : (
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                  </svg>
+                )}
+                {downloadingReport ? 'Exporting…' : 'Export as Word'}
               </button>
             </div>
           )}
