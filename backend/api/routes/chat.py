@@ -106,25 +106,35 @@ _INTENT_ROUTER_PROMPT = (
     "Step 3 — does this need broad coverage of the data?\n"
     'Set "needs_broad_context": true if answering correctly requires drawing from MANY or ALL parts of the '
     "knowledge base rather than one narrow passage — this includes: summary/overview requests (\"summarize "
-    'the file", "what is this about", "what documents are uploaded"), and comparison/ranking/counting/'
-    'exhaustive-listing requests over many records ("who has the highest/lowest X", "list all Y", "how many '
-    'Z", "which item has the most", top-N rankings) — common for spreadsheet/table-style data where each row '
-    "is a separate record. Set to false for a normal question answerable from one or a few specific "
-    "passages.\n\n"
+    'the file", "what is this about"), and comparison/ranking/counting/exhaustive-listing requests over many '
+    'records ("who has the highest/lowest X", "list all Y", "how many Z", "which item has the most", top-N '
+    "rankings) — common for spreadsheet/table-style data where each row is a separate record. Set to false "
+    "for a normal question answerable from one or a few specific passages.\n\n"
+    "Step 4 — is the user asking about the identity of the uploaded files themselves?\n"
+    'Set "wants_file_list": true if the user is asking WHICH files/documents are uploaded, their names, how '
+    'many there are, or similar questions about file/document identity itself ("what documents are uploaded", '
+    '"tell me the file name", "which files are here", "how many documents do I have") — as opposed to asking '
+    "about the CONTENT inside those files. File names are metadata, not searchable document content, so this "
+    "must be answered from the actual file list rather than by searching file contents. Set to false for "
+    "everything else, including content summaries.\n\n"
     'Output format: {"is_greeting": true|false, "reply": "<only when is_greeting is true, else empty string>", '
-    '"retrieval_query": "<the query to search with, empty when is_greeting is true>", '
-    '"needs_broad_context": true|false}'
+    '"retrieval_query": "<the query to search with, empty when is_greeting or wants_file_list is true>", '
+    '"needs_broad_context": true|false, "wants_file_list": true|false}'
 )
 
 
 async def _classify_intent(message: str, tenant_id: str, llm_id: str | None) -> dict:
     """First-pass reasoning step, run before retrieval. Decides whether to short-circuit with a
-    direct reply (greetings), and otherwise prepares the query that goes into the unchanged RAG
-    pipeline: an optional meaning-preserving expansion/rewrite for retrieval, plus a flag for
-    whether this request needs broad coverage of the knowledge base (summary/overview or
-    comparison/ranking/listing across many records) rather than one narrow passage. Never touches
-    the final-answer LLM call or its prompt."""
-    fallback = {"is_greeting": False, "reply": "", "retrieval_query": message, "needs_broad_context": False}
+    direct reply (greetings, or file-identity questions answered from real KB metadata instead of
+    content search), and otherwise prepares the query that goes into the unchanged RAG pipeline:
+    an optional meaning-preserving expansion/rewrite for retrieval, plus a flag for whether this
+    request needs broad coverage of the knowledge base (summary/overview or comparison/ranking/
+    listing across many records) rather than one narrow passage. Never touches the final-answer
+    LLM call or its prompt."""
+    fallback = {
+        "is_greeting": False, "reply": "", "retrieval_query": message,
+        "needs_broad_context": False, "wants_file_list": False,
+    }
     try:
         from api.db.services.llm_service import LLMBundle
         from api.db.joint_services.tenant_model_service import get_model_config_from_provider_instance
@@ -141,11 +151,13 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None) -> 
         is_greeting = bool(parsed.get("is_greeting"))
         retrieval_query = str(parsed.get("retrieval_query") or "").strip() or message
         needs_broad_context = bool(parsed.get("needs_broad_context"))
+        wants_file_list = bool(parsed.get("wants_file_list"))
         return {
             "is_greeting": is_greeting,
             "reply": str(parsed.get("reply") or ""),
             "retrieval_query": retrieval_query,
             "needs_broad_context": needs_broad_context,
+            "wants_file_list": wants_file_list,
         }
     except Exception:
         import logging
@@ -342,14 +354,20 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
             _, tenant = TenantService.get_by_id(tenant_id)
             llm_id = str(getattr(tenant, "llm_id", "") or "")
 
-        # Validate rerank provider
+        # Validate rerank provider — but only for providers that actually need a registered
+        # API credential (cloud providers like OpenAI/Google/Zhipu). Locally-run models
+        # (factory == "LocalHF", e.g. BAAI/bge-reranker-v2-m3 via FlagEmbedding, configured
+        # straight from .env — see api/core/config.py:active_rerank_ragflow_id) never get a
+        # TenantModelProvider row, because there's no API key to store for them; that's correct,
+        # not a misconfiguration. Treating "not registered" as "unusable" for local models was
+        # silently disabling reranking on every request that used one.
         rerank_id = getattr(dialog, "rerank_id", "") or ""
         if rerank_id:
             try:
                 from api.db.db_models import TenantModelProvider
                 parts = rerank_id.split("@")
                 rerank_factory = parts[-1] if len(parts) >= 2 else ""
-                if rerank_factory:
+                if rerank_factory and rerank_factory != "LocalHF":
                     exists = TenantModelProvider.select().where(
                         TenantModelProvider.tenant_id == tenant_id,
                         TenantModelProvider.provider_name == rerank_factory,
@@ -369,14 +387,38 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
         intent = await _classify_intent(message, tenant_id, llm_id or None)
 
         _rag_log.info(
-            "[RAG] router session=%s is_greeting=%s needs_broad_context=%s original_query=%r%s",
-            session_id, intent["is_greeting"], intent["needs_broad_context"], message,
+            "[RAG] router session=%s is_greeting=%s needs_broad_context=%s wants_file_list=%s original_query=%r%s",
+            session_id, intent["is_greeting"], intent["needs_broad_context"], intent["wants_file_list"], message,
             "" if intent["is_greeting"] or intent["retrieval_query"] == message
             else f" rewritten_query={intent['retrieval_query']!r}",
         )
 
         if intent["is_greeting"] and intent["reply"].strip():
             reply = intent["reply"].strip()
+            yield f"data: {json.dumps({'type': 'delta', 'content': reply})}\n\n"
+            messages.append({"role": "assistant", "content": reply, "reference": {}})
+            ConversationService.update_by_id(session_id, {"message": messages})
+            yield f"data: {json.dumps({'type': 'done', 'answer': reply, 'references': _fmt_references({})})}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        if intent["wants_file_list"]:
+            # File names are metadata, never part of any chunk's embedded content — no amount of
+            # retrieval tuning can make semantic/keyword search find "the file is named X.xlsx"
+            # inside the file's own content. Answer this directly from the real, authoritative
+            # document list instead of routing it through content-based RAG at all.
+            from api.db.services.document_service import DocumentService
+            names = []
+            for kid in kb_ids:
+                try:
+                    names.extend(d.name for d in DocumentService.query(kb_id=kid, status="1"))
+                except Exception:
+                    continue
+            if names:
+                bullet_list = "\n".join(f"- {n}" for n in names)
+                reply = f"The following file{'s are' if len(names) != 1 else ' is'} uploaded to this project:\n\n{bullet_list}"
+            else:
+                reply = "No files have been uploaded to this project yet."
             yield f"data: {json.dumps({'type': 'delta', 'content': reply})}\n\n"
             messages.append({"role": "assistant", "content": reply, "reference": {}})
             ConversationService.update_by_id(session_id, {"message": messages})
@@ -399,14 +441,25 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
             # Overview/summary and aggregate/ranking questions ("tell me the summary", "who has
             # the highest X", "list all Y") rarely share strong vocabulary or semantic similarity
             # with any single chunk, so the normal similarity_threshold filters retrieval down to
-            # zero results — which is exactly why these questions used to get "not covered". The
-            # retrieval engine treats similarity_threshold as a no-op whenever
-            # vector_similarity_weight <= 0, and instead returns its top-ranked chunks
-            # unconditionally. Setting vector_similarity_weight to 0 here (only for this request)
-            # reliably pulls a much larger, representative slice of real chunks for the unchanged
-            # final-answer prompt to work from, instead of returning nothing.
+            # zero results — which is exactly why these questions used to get "not covered".
+            # Setting similarity_threshold to 0 here (only for this request) removes that filter
+            # so retrieval returns its top-ranked chunks unconditionally, reliably pulling a much
+            # larger, representative slice of real chunks for the unchanged final-answer prompt
+            # to work from, instead of returning nothing.
+            #
+            # IMPORTANT: vector_similarity_weight must NOT be set to 0 to achieve this. In
+            # rag/nlp/search.py:rerank_by_model(), that same weight also scales the reranker's
+            # actual cross-encoder score before it's added to the final blended score
+            # (tkweight*tksim + vtweight*vtsim — vtsim IS the reranker's output). Zeroing it
+            # doesn't just bypass the threshold, it also multiplies the reranker's real answer by
+            # zero, silently discarding it even though it still runs and costs tokens. Keeping
+            # vector_similarity_weight at its normal (positive) value both preserves genuine
+            # hybrid vector+term+rerank scoring AND still gets post_threshold=0 (see
+            # rag/nlp/search.py: "post_threshold = 0.0 if vector_similarity_weight <= 0 else
+            # similarity_threshold" — since similarity_threshold is already 0 here, that branch
+            # evaluates to 0 either way).
             similarity_threshold = 0.0
-            vector_similarity_weight = 0.0
+            vector_similarity_weight = base_vector_weight
             top_k = max(base_top_k, 60)
             page_size = 60
         else:

@@ -204,7 +204,15 @@ class Dealer:
                         total = self.dataStore.get_total(res)
                     else:
                         matchText, _ = self.qryr.question(qst, min_match=0.1)
-                        matchDense.extra_options["similarity"] = 0.17
+                        # Only ever LOWER this floor, never raise it: callers that explicitly ask
+                        # for a lower similarity (e.g. an unchanged 0.1 default, or an
+                        # intentional 0.0 for broad/summary-style requests where the query text
+                        # is expected to share little literal vocabulary with the content) must
+                        # not be silently overridden back up to 0.17 here. Any caller that
+                        # doesn't pass "similarity" (or passes >= 0.17) gets the exact same 0.17
+                        # floor as before — this preserves existing behavior everywhere except
+                        # for requests that deliberately asked for a lower bound.
+                        matchDense.extra_options["similarity"] = min(req.get("similarity", 0.17), 0.17)
                         res = await thread_pool_exec(self.dataStore.search, src, highlightFields, filters, [matchText, matchDense, fusionExpr],
                                                     orderBy, offset, limit, idx_names, kb_ids,
                                                     rank_feature=rank_feature)
