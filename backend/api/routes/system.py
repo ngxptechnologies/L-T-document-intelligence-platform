@@ -1,7 +1,6 @@
 """
 System health, diagnostics, and admin endpoints.
 """
-import os
 import time
 
 from fastapi import APIRouter, HTTPException

@@ -56,19 +56,7 @@ async def hybrid_search(req: SearchRequest, user: AuthUser):
         raise HTTPException(status_code=500, detail=str(e))
 
     try:
-        from rag.nlp.search import Dealer
         from rag.settings import retrievaler
-        from api.db.services.llm_service import LLMBundle
-
-        # Build retrieval request matching RAGFlow's structure
-        req_data = {
-            "kb_ids": req.project_ids,
-            "question": req.query,
-            "size": req.top_k,
-            "similarity_threshold": req.similarity_threshold,
-            "vector_similarity_weight": req.vector_similarity_weight,
-            "highlight": req.highlight,
-        }
 
         results = retrievaler.retrieval(
             req.query,
