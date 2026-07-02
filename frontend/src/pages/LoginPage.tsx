@@ -66,13 +66,24 @@ export default function LoginPage() {
         {/* Feature highlights */}
         <div className="relative z-10 grid grid-cols-1 gap-4">
           {[
-            { icon: '🔒', label: 'On-premise & private', desc: 'Your documents never leave your infrastructure' },
-            { icon: '⚡', label: 'Real-time streaming', desc: 'Get answers as they are generated' },
-            { icon: '📁', label: 'Multi-format support', desc: 'PDF, DWG, DOCX, Excel and more' },
+            {
+              path: 'M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zM8 11V7a4 4 0 118 0v4',
+              label: 'On-premise & private', desc: 'Your documents never leave your infrastructure',
+            },
+            {
+              path: 'M13 10V3L4 14h7v7l9-11h-7z',
+              label: 'Real-time streaming', desc: 'Get answers as they are generated',
+            },
+            {
+              path: 'M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z',
+              label: 'Multi-format support', desc: 'PDF, DWG, DOCX, Excel and more',
+            },
           ].map((f) => (
             <div key={f.label} className="flex items-start gap-3">
-              <div className="w-9 h-9 bg-slate-700/60 rounded-lg flex items-center justify-center text-base flex-shrink-0">
-                {f.icon}
+              <div className="w-9 h-9 bg-slate-700/60 rounded-lg flex items-center justify-center flex-shrink-0">
+                <svg className="w-4.5 h-4.5 w-[18px] h-[18px] text-primary-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d={f.path} />
+                </svg>
               </div>
               <div>
                 <div className="text-white text-sm font-medium">{f.label}</div>

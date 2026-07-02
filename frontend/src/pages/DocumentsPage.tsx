@@ -16,10 +16,40 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; dot: string 
   failed:  { label: 'Failed',  color: 'text-red-700 bg-red-50 border-red-200',       dot: 'bg-red-500' },
 }
 
-const EXT_ICONS: Record<string, string> = {
-  pdf: '📄', docx: '📝', doc: '📝', xlsx: '📊', xls: '📊',
-  pptx: '📑', ppt: '📑', txt: '📃', md: '📃', csv: '📊',
-  png: '🖼', jpg: '🖼', jpeg: '🖼', dwg: '📐', dxf: '📐',
+type FileKind = 'document' | 'spreadsheet' | 'presentation' | 'image' | 'drawing'
+
+const EXT_KIND: Record<string, FileKind> = {
+  pdf: 'document', docx: 'document', doc: 'document', txt: 'document', md: 'document',
+  xlsx: 'spreadsheet', xls: 'spreadsheet', csv: 'spreadsheet',
+  pptx: 'presentation', ppt: 'presentation',
+  png: 'image', jpg: 'image', jpeg: 'image',
+  dwg: 'drawing', dxf: 'drawing',
+}
+
+const KIND_STYLE: Record<FileKind, string> = {
+  document: 'text-blue-500 bg-blue-50',
+  spreadsheet: 'text-emerald-600 bg-emerald-50',
+  presentation: 'text-orange-500 bg-orange-50',
+  image: 'text-purple-500 bg-purple-50',
+  drawing: 'text-indigo-500 bg-indigo-50',
+}
+
+function FileTypeIcon({ ext }: { ext: string }) {
+  const kind = EXT_KIND[ext] ?? 'document'
+  const paths: Record<FileKind, JSX.Element> = {
+    document: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />,
+    spreadsheet: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M4 5a1 1 0 011-1h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 10h16M4 15h16M10 4v16" />,
+    presentation: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M3 4h18M4 4v11a1 1 0 001 1h14a1 1 0 001-1V4M9 20l1.5-4h3L15 20" />,
+    image: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M4 5a1 1 0 011-1h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM8 10a1 1 0 100-2 1 1 0 000 2zm-4 8l5-5a1 1 0 011.4 0L14 16l3-3a1 1 0 011.4 0l1.6 1.6" />,
+    drawing: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM12 3v18M4 7.5l8 4.5 8-4.5" />,
+  }
+  return (
+    <span className={`inline-flex items-center justify-center w-8 h-8 rounded-lg flex-shrink-0 ${KIND_STYLE[kind]}`}>
+      <svg className="w-4.5 h-4.5 w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        {paths[kind]}
+      </svg>
+    </span>
+  )
 }
 
 function isFailedStatus(status: string) {
@@ -178,7 +208,11 @@ export default function DocumentsPage() {
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
           {uploadError}
-          <button onClick={() => setUploadError('')} className="ml-auto text-red-400 hover:text-red-600">✕</button>
+          <button onClick={() => setUploadError('')} className="ml-auto text-red-400 hover:text-red-600 flex-shrink-0">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
         </div>
       )}
 
@@ -231,7 +265,9 @@ export default function DocumentsPage() {
               dragOver ? 'border-primary-400 bg-primary-50/95' : 'border-transparent'
             }`}>
               <div className="text-center">
-                <div className="text-5xl mb-3">📁</div>
+                <svg className="w-16 h-16 text-primary-400 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                </svg>
                 <p className="text-primary-700 font-bold text-xl">Drop to upload</p>
               </div>
             </div>
@@ -256,7 +292,6 @@ export default function DocumentsPage() {
               <tbody className="divide-y divide-slate-50">
                 {(docs as Document[]).map((d) => {
                   const ext = d.name.split('.').pop()?.toLowerCase() ?? ''
-                  const icon = EXT_ICONS[ext] ?? '📄'
                   const failed = isFailedStatus(d.status)
                   const isExpanded = expandedError === d.id
                   return (
@@ -264,7 +299,7 @@ export default function DocumentsPage() {
                       <tr className="hover:bg-slate-50/60 transition-colors group">
                         <td className="px-5 py-3.5">
                           <div className="flex items-center gap-3">
-                            <span className="text-xl leading-none">{icon}</span>
+                            <FileTypeIcon ext={ext} />
                             <div>
                               <div className="text-slate-800 font-medium text-sm truncate max-w-xs">{d.name}</div>
                               {d.message && (
@@ -289,24 +324,39 @@ export default function DocumentsPage() {
                             {failed ? (
                               <button
                                 onClick={() => reparseMutation.mutate({ docId: d.id })}
-                                disabled={reparseMutation.isPending}
+                                disabled={reparseMutation.isPending && reparseMutation.variables?.docId === d.id}
                                 title="Resume processing — only the failed section will be reprocessed, completed chunks are kept"
                                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-amber-500 hover:bg-amber-600 disabled:opacity-60 transition-colors"
                               >
-                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                                </svg>
-                                Resume
+                                {reparseMutation.isPending && reparseMutation.variables?.docId === d.id ? (
+                                  <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                                  </svg>
+                                ) : (
+                                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                  </svg>
+                                )}
+                                {reparseMutation.isPending && reparseMutation.variables?.docId === d.id ? 'Queuing…' : 'Resume'}
                               </button>
                             ) : (
                               <button
                                 onClick={() => reparseMutation.mutate({ docId: d.id })}
+                                disabled={reparseMutation.isPending && reparseMutation.variables?.docId === d.id}
                                 title="Re-parse document"
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-primary-600 hover:bg-primary-50 transition-colors"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-primary-600 hover:bg-primary-50 transition-colors disabled:opacity-50"
                               >
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                                </svg>
+                                {reparseMutation.isPending && reparseMutation.variables?.docId === d.id ? (
+                                  <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                                  </svg>
+                                ) : (
+                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                  </svg>
+                                )}
                               </button>
                             )}
                             <a
