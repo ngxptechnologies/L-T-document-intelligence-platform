@@ -1,8 +1,0 @@
-Collecting reportlab
-  Downloading reportlab-5.0.0-py3-none-any.whl.metadata (1.6 kB)
-Requirement already satisfied: pillow>=9.0.0 in C:\Users\muham\miniconda3\envs\mycuda\Lib\site-packages (from reportlab) (12.2.0)
-Requirement already satisfied: charset-normalizer in C:\Users\muham\miniconda3\envs\mycuda\Lib\site-packages (from reportlab) (3.3.2)
-Downloading reportlab-5.0.0-py3-none-any.whl (2.0 MB)
-   ---------------------------------------- 2.0/2.0 MB 2.3 MB/s  0:00:01
-Installing collected packages: reportlab
-Successfully installed reportlab-5.0.0

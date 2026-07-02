@@ -16,24 +16,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 # Copy Python dependencies first (for layer caching)
-COPY backend/pyproject.toml ./backend/pyproject.toml
+COPY backend/requirements.txt ./backend/requirements.txt
 
 # Install Python dependencies
 RUN pip install --no-cache-dir uv && \
-    uv pip install --no-cache-dir --system \
-        fastapi[all] \
-        uvicorn[standard] \
-        pydantic-settings \
-        python-jose[cryptography] \
-        passlib[bcrypt] \
-        peewee \
-        playhouse \
-        redis \
-        elasticsearch \
-        litellm \
-        python-docx \
-        python-multipart \
-        httpx
+    uv pip install --no-cache-dir --system -r ./backend/requirements.txt
 
 # Copy backend source
 COPY backend/ ./backend/
