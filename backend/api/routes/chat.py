@@ -74,6 +74,58 @@ def _get_dialog(dialog_id: str, tenant_id: str):
     return dialog
 
 
+_INTENT_ROUTER_PROMPT = (
+    "You are a routing classifier that runs BEFORE a document Q&A (RAG) pipeline. "
+    "Analyze the user's message and decide how it should be handled. "
+    "Respond with ONLY a single-line JSON object — no markdown, no explanation, no code fences.\n\n"
+    "Classify into exactly one of these types:\n"
+    '- "greeting": the message is purely social small talk with no request for document information '
+    "at all — greetings (hi, hello, good morning/afternoon/evening), politeness (how are you, thank you, "
+    "please, sorry), farewells (bye, see you), or similar conversational filler. "
+    'If it is a greeting, also produce a short, warm, professional "reply" in the same language/tone as the '
+    "user, introducing yourself as the L&T Files Assistant when appropriate and inviting them to ask about "
+    "their project documents.\n"
+    '- "broad_query": the user is asking for a wide-scope answer that should draw from MANY parts of the '
+    'documents rather than one narrow fact — e.g. requests for a summary, overview, "what is this document '
+    'about", "tell me about the files", "what documents are available", general descriptions, or similar '
+    "broad/overview requests.\n"
+    '- "document_query": any other question that is about specific information, facts, figures, procedures, '
+    "or details that should be answered from the uploaded documents via retrieval.\n\n"
+    "Be careful: only classify as \"greeting\" when there is truly no information request in the message. "
+    "A message that mixes a greeting with a real question (e.g. \"Hi, what does chapter 2 cover?\") is NOT "
+    "a greeting — classify it by the actual request instead.\n\n"
+    'Output format: {"type": "greeting"|"broad_query"|"document_query", "reply": "<only for greeting, else empty string>"}'
+)
+
+
+async def _classify_intent(message: str, tenant_id: str, llm_id: str | None) -> dict:
+    """Lightweight pre-RAG routing step. Never touches the final-answer LLM call or its prompt —
+    only decides whether to short-circuit with a direct reply (greetings) or widen retrieval
+    (broad/summary questions) before handing off to the unchanged RAG pipeline."""
+    fallback = {"type": "document_query", "reply": ""}
+    try:
+        from api.db.services.llm_service import LLMBundle
+        from api.db.joint_services.tenant_model_service import get_model_config_from_provider_instance
+        from common.constants import LLMType
+
+        model_config = get_model_config_from_provider_instance(tenant_id, LLMType.CHAT, llm_id or None)
+        router_mdl = LLMBundle(tenant_id, model_config)
+        txt = await router_mdl.async_chat(_INTENT_ROUTER_PROMPT, [{"role": "user", "content": message}], {"temperature": 0.0})
+        txt = (txt or "").strip()
+        start, end = txt.find("{"), txt.rfind("}")
+        if start == -1 or end == -1:
+            return fallback
+        parsed = json.loads(txt[start:end + 1])
+        qtype = parsed.get("type")
+        if qtype not in ("greeting", "broad_query", "document_query"):
+            return fallback
+        return {"type": qtype, "reply": str(parsed.get("reply") or "")}
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning("Intent routing failed, defaulting to document_query", exc_info=True)
+        return fallback
+
+
 _SYSTEM_PROMPT = (
     "You are the L&T Files Assistant, an AI assistant for L&T construction and engineering projects. "
     "Your ONLY job is to answer questions based on the documents uploaded to this project. "
@@ -280,10 +332,47 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
             except Exception:
                 rerank_id = ""
 
+        # Pre-RAG routing step: classify the message before touching retrieval or the
+        # final-answer LLM. Greetings short-circuit with a direct reply (no sources).
+        # Broad/overview questions widen retrieval so the unchanged final-answer prompt
+        # actually receives enough context to summarize instead of finding nothing.
+        intent = await _classify_intent(message, tenant_id, llm_id or None)
+
+        if intent["type"] == "greeting" and intent["reply"].strip():
+            reply = intent["reply"].strip()
+            yield f"data: {json.dumps({'type': 'delta', 'content': reply})}\n\n"
+            messages.append({"role": "assistant", "content": reply, "reference": {}})
+            ConversationService.update_by_id(session_id, {"message": messages})
+            yield f"data: {json.dumps({'type': 'done', 'answer': reply, 'references': _fmt_references({})})}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        base_similarity_threshold = getattr(dialog, "similarity_threshold", 0.2)
+        base_top_k = getattr(dialog, "top_n", 10)
+        base_vector_weight = getattr(dialog, "vector_similarity_weight", 0.5)
+        if intent["type"] == "broad_query":
+            # Overview/summary-style questions ("tell me the summary", "what documents are
+            # uploaded") rarely share vocabulary or strong semantic similarity with any single
+            # chunk, so the normal similarity_threshold filters retrieval down to zero results —
+            # which is exactly why these questions used to get "not covered". The retrieval
+            # engine (rag/nlp/search.py) treats similarity_threshold as a no-op whenever
+            # vector_similarity_weight <= 0, and instead returns its top-ranked chunks
+            # unconditionally. Setting vector_similarity_weight to 0 here (only for this
+            # request, only for broad queries) reliably pulls a representative sample of real
+            # chunks across the knowledge base for the unchanged final-answer prompt to
+            # summarize from, instead of returning nothing.
+            similarity_threshold = 0.0
+            vector_similarity_weight = 0.0
+            top_k = max(base_top_k, 30)
+        else:
+            similarity_threshold = base_similarity_threshold
+            vector_similarity_weight = base_vector_weight
+            top_k = base_top_k
+
         search_config = {
-            "top_k": getattr(dialog, "top_n", 10),
-            "similarity_threshold": getattr(dialog, "similarity_threshold", 0.2),
-            "vector_similarity_weight": getattr(dialog, "vector_similarity_weight", 0.5),
+            "top_k": top_k,
+            "similarity_threshold": similarity_threshold,
+            "vector_similarity_weight": vector_similarity_weight,
             "rerank_id": rerank_id,
             "chat_id": llm_id or None,
             "kb_ids": kb_ids,
@@ -304,6 +393,21 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
                 references = chunk["reference"]
             if is_final:
                 break
+
+        # The final-answer LLM inserts literal "[ID:n]" markers only next to sentences it
+        # actually grounded in a retrieved chunk (rag/nlp/search.py: insert_citations). For a
+        # genuine document_query answer with zero such markers, the model didn't really use any
+        # retrieved content (e.g. it politely declined because nothing relevant was found) —
+        # yet the underlying pipeline still attaches whatever weakly-matching chunks were
+        # retrieved as "sources" (a fallback in dialog_service.py's decorate_answer). That
+        # mismatch is what caused sources to appear under a "not covered" style answer. We
+        # detect that mismatch here, using the model's own citation signal rather than
+        # matching any specific wording, and drop the sources in that case. Broad/summary
+        # answers are exempt: they legitimately synthesize across many chunks and often
+        # paraphrase rather than quote, so they naturally carry fewer/no citation markers
+        # even when genuinely grounded in the retrieved content.
+        if intent["type"] != "broad_query" and "[ID:" not in full_answer:
+            references = {}
 
         clean_refs = _fmt_references(references)
         messages.append({"role": "assistant", "content": full_answer, "reference": references})
