@@ -13,16 +13,19 @@ function StatPill({ label, value }: { label: string; value: number }) {
   )
 }
 
-function ProjectCard({ p, onChat, onDocs, onDelete, onRename }: {
+function ProjectCard({ p, onChat, onDocs, onDelete, onRename, onDescriptionChange }: {
   p: Project
   onChat: () => void
   onDocs: () => void
   onDelete: () => void
   onRename: (name: string) => void
+  onDescriptionChange: (description: string) => void
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState(p.name)
+  const [editingDesc, setEditingDesc] = useState(false)
+  const [descValue, setDescValue] = useState(p.description || '')
 
   const initials = p.name
     .split(/\s+/)
@@ -34,6 +37,12 @@ function ProjectCard({ p, onChat, onDocs, onDelete, onRename }: {
     const trimmed = renameValue.trim()
     if (trimmed && trimmed !== p.name) onRename(trimmed)
     setRenaming(false)
+  }
+
+  function commitDescription() {
+    const trimmed = descValue.trim()
+    if (trimmed !== (p.description || '')) onDescriptionChange(trimmed)
+    setEditingDesc(false)
   }
 
   return (
@@ -69,10 +78,36 @@ function ProjectCard({ p, onChat, onDocs, onDelete, onRename }: {
                 {p.name}
               </h3>
             )}
-            {p.description ? (
-              <p className="text-slate-500 text-sm mt-0.5 line-clamp-2 leading-relaxed">{p.description}</p>
+            {editingDesc ? (
+              <textarea
+                autoFocus
+                rows={2}
+                value={descValue}
+                onChange={(e) => setDescValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitDescription() }
+                  else if (e.key === 'Escape') { setDescValue(p.description || ''); setEditingDesc(false) }
+                }}
+                onBlur={commitDescription}
+                placeholder="Add a description…"
+                className="w-full text-slate-700 text-sm mt-0.5 border border-primary-300 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-primary-500 resize-none"
+              />
+            ) : p.description ? (
+              <p
+                onClick={() => { setDescValue(p.description || ''); setEditingDesc(true) }}
+                title="Click to edit description"
+                className="text-slate-500 text-sm mt-0.5 line-clamp-2 leading-relaxed cursor-text hover:text-slate-700 transition-colors"
+              >
+                {p.description}
+              </p>
             ) : (
-              <p className="text-slate-300 text-sm mt-0.5 italic">No Description</p>
+              <p
+                onClick={() => { setDescValue(''); setEditingDesc(true) }}
+                title="Click to add a description"
+                className="text-slate-300 text-sm mt-0.5 italic cursor-text hover:text-slate-400 transition-colors"
+              >
+                No Description
+              </p>
             )}
           </div>
         </div>
@@ -171,6 +206,11 @@ export default function ProjectsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['projects'] }),
   })
 
+  const descriptionMutation = useMutation({
+    mutationFn: ({ id, description }: { id: string; description: string }) => projectsApi.update(id, { description }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['projects'] }),
+  })
+
   const totalDocs = (projects as Project[]).reduce((s, p) => s + Math.max(0, p.doc_count ?? 0), 0)
   const totalChunks = (projects as Project[]).reduce((s, p) => s + Math.max(0, p.chunk_count ?? 0), 0)
 
@@ -246,6 +286,7 @@ export default function ProjectsPage() {
               onDocs={() => navigate(`/projects/${p.id}/documents`)}
               onDelete={() => deleteMutation.mutate(p.id)}
               onRename={(name) => renameMutation.mutate({ id: p.id, name })}
+              onDescriptionChange={(description) => descriptionMutation.mutate({ id: p.id, description })}
             />
           ))}
         </div>

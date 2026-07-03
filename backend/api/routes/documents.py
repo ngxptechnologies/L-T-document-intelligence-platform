@@ -31,8 +31,12 @@ def _convert_cad_to_pdf(file_path: str) -> str:
     import subprocess
     out_dir = str(Path(file_path).parent)
     try:
+        # "soffice" (not "libreoffice") is the actual binary LibreOffice installs — on Windows
+        # there is no "libreoffice.exe" at all, only soffice.exe; on Linux "libreoffice" is just
+        # an extra convenience symlink that also points to soffice. Using "soffice" works
+        # identically on both platforms, so this doesn't affect the Docker/Linux deployment.
         result = subprocess.run(
-            ["libreoffice", "--headless", "--convert-to", "pdf", "--outdir", out_dir, file_path],
+            ["soffice", "--headless", "--convert-to", "pdf", "--outdir", out_dir, file_path],
             capture_output=True, text=True, timeout=120,
         )
         if result.returncode != 0:
@@ -48,10 +52,46 @@ def _convert_cad_to_pdf(file_path: str) -> str:
     return pdf_path
 
 
+def _convert_office_to_pdf(file_path: str) -> str:
+    """Convert PPT/PPTX/DOC/DOCX to PDF using LibreOffice headless. Returns new PDF path.
+
+    Kept separate from _convert_cad_to_pdf (even though the underlying LibreOffice call is
+    identical) purely so error messages stay accurate to what the user actually uploaded — the
+    conversion mechanics themselves are the same, format-agnostic `libreoffice --convert-to pdf`.
+
+    Rendering a presentation or Word document to PDF this way makes every slide/page (text AND
+    embedded images/diagrams/tables) part of the resulting PDF's page images, so it goes through
+    the exact same, unmodified PDF pipeline (deepdoc OCR + YOLOv10 layout analysis + table
+    structure recognition) as a native PDF upload — this is how both formats now get full
+    OCR/layout/table coverage instead of relying on each format's native (more limited) parser.
+    """
+    import subprocess
+    out_dir = str(Path(file_path).parent)
+    try:
+        # See the matching comment in _convert_cad_to_pdf — "soffice" is the real binary name
+        # on both Windows and Linux; "libreoffice" doesn't exist on Windows at all.
+        result = subprocess.run(
+            ["soffice", "--headless", "--convert-to", "pdf", "--outdir", out_dir, file_path],
+            capture_output=True, text=True, timeout=120,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"LibreOffice conversion failed: {result.stderr}")
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=500,
+            detail="LibreOffice not installed. Install it to support PPT/PPTX/DOC/DOCX conversion.",
+        )
+    pdf_path = str(Path(file_path).with_suffix(".pdf"))
+    if not Path(pdf_path).exists():
+        raise RuntimeError("LibreOffice ran but PDF not produced")
+    return pdf_path
+
+
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".gif", ".webp", ".svg"}
 _AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".wma"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".flv", ".mpeg", ".mpg", ".webm", ".wmv", ".3gp", ".mkv"}
 _PRESENTATION_EXTS = {".ppt", ".pptx"}
+_DOCX_CONVERT_EXTS = {".doc", ".docx"}
 
 
 def _auto_parser_id(filename: str, default: str) -> str:
@@ -294,6 +334,33 @@ async def upload_document(
             Path(pdf_path).unlink(missing_ok=True)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"CAD conversion failed: {e}")
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    # Auto-convert PPT/PPTX and DOC/DOCX to PDF so they get the same full OCR + layout + table
+    # recognition pipeline as native PDFs. For presentations this replaces the old text-only
+    # extraction that silently skipped slide images. For DOCX, the native parser (deepdoc's Docx
+    # class) does detect embedded images, but only ever describes them via an optional Vision-LLM
+    # caption step that is a complete no-op when no IMAGE2TEXT model is configured (the case
+    # here) — it never runs real OCR — so any text baked into a picture/diagram/screenshot was
+    # invisible either way. Routing both through this same conversion makes image/table coverage
+    # unconditional instead of depending on an optional model being set up. The PDF ingestion
+    # pipeline itself is completely untouched by this — a converted file simply becomes a normal
+    # PDF upload from that point on.
+    elif suffix in _PRESENTATION_EXTS or suffix in _DOCX_CONVERT_EXTS:
+        from api.core.config import settings as _s
+        upload_dir = Path(_s.STORAGE_PATH) / project_id
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        temp_path = upload_dir / f"{uuid.uuid4().hex}_{file.filename}"
+        temp_path.write_bytes(file_bytes)
+        try:
+            pdf_path = _convert_office_to_pdf(str(temp_path))
+            final_bytes = Path(pdf_path).read_bytes()
+            final_name = Path(file.filename).with_suffix(".pdf").name
+            Path(pdf_path).unlink(missing_ok=True)
+        except Exception as e:
+            kind = "PPT/PPTX" if suffix in _PRESENTATION_EXTS else "DOC/DOCX"
+            raise HTTPException(status_code=500, detail=f"{kind} conversion failed: {e}")
         finally:
             temp_path.unlink(missing_ok=True)
 
