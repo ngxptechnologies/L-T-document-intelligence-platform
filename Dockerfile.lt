@@ -4,13 +4,18 @@ LABEL maintainer="L&T Files Assistant"
 LABEL description="On-premise AI assistant for L&T construction documents"
 
 # Install system dependencies
+# Note: libgl1-mesa-glx was renamed to libgl1 in newer Debian releases (the python:3.11-slim
+# base image now resolves to Debian "trixie") — libgl1-mesa-glx no longer exists as a package
+# name there, which is what broke this build. libgl1 provides the same OpenGL runtime needed by
+# OpenCV/ONNX Runtime's rendering dependencies in the deepdoc vision pipeline.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     curl \
     git \
     libreoffice \
-    libgl1-mesa-glx \
+    libgl1 \
     libglib2.0-0 \
+    gettext-base \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -35,5 +40,14 @@ EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD curl -sf http://localhost:8000/api/v1/health || exit 1
+
+# Generates backend/conf/service_conf.yaml from the RAGFlow-provided template at container
+# startup (see backend/docker/entrypoint.lt.sh) so MySQL/Redis/Elasticsearch hosts resolve to
+# the compose network's service names instead of the local-dev "localhost" defaults. Falls
+# through to the given CMD unchanged — same default (uvicorn) as before this change; the
+# task_executor service in docker-compose.prod.yml overrides this CMD, not the ENTRYPOINT.
+COPY backend/docker/entrypoint.lt.sh /entrypoint.lt.sh
+RUN chmod +x /entrypoint.lt.sh
+ENTRYPOINT ["/entrypoint.lt.sh"]
 
 CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]

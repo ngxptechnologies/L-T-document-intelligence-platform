@@ -1,0 +1,236 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# L&T Files Assistant — Full Stack, Single Command
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Starts everything needed to run the app: Elasticsearch, Redis, MySQL, the
+# backend API, the task_executor worker, and the frontend — replacing the 4
+# separate terminals (vite, docker-compose infra-only, task_executor, uvicorn)
+# used during development. This file is intentionally separate from
+# backend/docker/docker-compose-lt.yml (infra-only, used for local dev) — that
+# file is untouched and still works exactly as before.
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  # ── Elasticsearch ────────────────────────────────────────────────────────────
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.1
+    container_name: lt_elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health | grep -v red"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+    networks: [ltnet]
+
+  # ── Redis ─────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: lt_redis
+    # --requirepass matches service_conf.yaml.template's own REDIS_PASSWORD default
+    # (infini_rag_flow) — POSIX "${VAR:-default}" treats an empty env var the same as unset, so
+    # trying to override REDIS_PASSWORD to "" in the backend/task_executor services (as
+    # attempted originally) can't actually produce an empty password in the generated config; it
+    # silently falls back to this same default regardless. Matching the container's real
+    # password to that default is the correct fix, not fighting the template's syntax.
+    command: redis-server --save 60 1 --loglevel warning --requirepass infini_rag_flow
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "infini_rag_flow", "--no-auth-warning", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks: [ltnet]
+
+  # ── MySQL ─────────────────────────────────────────────────────────────────────
+  mysql:
+    image: mysql:8.0
+    container_name: lt_mysql
+    environment:
+      - MYSQL_ROOT_PASSWORD=infini_rag_flow
+      - MYSQL_DATABASE=rag_flow
+      - MYSQL_USER=rag_flow
+      - MYSQL_PASSWORD=infini_rag_flow
+    volumes:
+      - mysql_data:/var/lib/mysql
+    ports:
+      - "3306:3306"
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max_allowed_packet=1073741824
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pinfini_rag_flow"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+    networks: [ltnet]
+
+  # ── MinIO ─────────────────────────────────────────────────────────────────────
+  # This app's own upload endpoint uses local-disk storage (STORAGE_BACKEND=local in
+  # backend/.env) — but RAGFlow's core internals still use MinIO unconditionally for their own
+  # storage needs (e.g. thumbnails/images produced during parsing) regardless of that setting.
+  # Without this running, backend/task_executor logs "Fail to connect ${MINIO_HOST:-minio}:9000".
+  minio:
+    image: minio/minio:latest
+    container_name: lt_minio
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=rag_flow
+      - MINIO_ROOT_PASSWORD=infini_rag_flow
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+    networks: [ltnet]
+
+  # ── Backend API (FastAPI / uvicorn) ─────────────────────────────────────────────
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.lt
+    container_name: lt_backend
+    env_file:
+      - backend/.env
+    environment:
+      # Point this app's own settings (api/core/config.py) at the compose network's
+      # service names instead of the local-dev "localhost" defaults in backend/.env.
+      # This app's REDIS_HOST/REDIS_PASSWORD fields (used by system.py's health check) share the
+      # exact same env var names as the RAGFlow core template below — no collision in value here
+      # since both need the real password once the redis container requires one (see redis
+      # service's --requirepass), unlike the ES_HOST case which needed renaming.
+      - ES_HOST=http://elasticsearch:9200
+      - REDIS_URL=redis://:infini_rag_flow@redis:6379/0
+      # Substituted into backend/conf/service_conf.yaml (RAGFlow core config) by
+      # entrypoint.lt.sh at container startup — see backend/docker/service_conf.yaml.template.
+      - MYSQL_HOST=mysql
+      - MYSQL_USER=root
+      - MYSQL_PASSWORD=infini_rag_flow
+      - MYSQL_DBNAME=rag_flow
+      - REDIS_HOST=redis
+      - REDIS_PASSWORD=infini_rag_flow
+      - ES_CORE_HOST=elasticsearch
+      - ES_USER=
+      - ELASTIC_PASSWORD=
+      - MINIO_HOST=minio
+    command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    volumes:
+      - lt_app_data:/app/data
+      - lt_model_cache:/app/backend/rag/res/deepdoc
+      - lt_hf_cache:/root/.cache/huggingface
+    ports:
+      - "8000:8000"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [ltnet]
+
+  # ── Task executor (background document parsing/embedding worker) ───────────────
+  # Same image as the backend — just a different process. This is what replaces the
+  # "python -m rag.svr.task_executor" terminal you were running manually.
+  task_executor:
+    build:
+      context: .
+      dockerfile: Dockerfile.lt
+    container_name: lt_task_executor
+    env_file:
+      - backend/.env
+    environment:
+      - ES_HOST=http://elasticsearch:9200
+      - REDIS_URL=redis://:infini_rag_flow@redis:6379/0
+      - MYSQL_HOST=mysql
+      - MYSQL_USER=root
+      - MYSQL_PASSWORD=infini_rag_flow
+      - MYSQL_DBNAME=rag_flow
+      - REDIS_HOST=redis
+      - REDIS_PASSWORD=infini_rag_flow
+      - ES_CORE_HOST=elasticsearch
+      - ES_USER=
+      - ELASTIC_PASSWORD=
+      - MINIO_HOST=minio
+      - PYTHONPATH=/app/backend
+    command: ["python", "-m", "rag.svr.task_executor"]
+    working_dir: /app/backend
+    volumes:
+      - lt_app_data:/app/data
+      - lt_model_cache:/app/backend/rag/res/deepdoc
+      - lt_hf_cache:/root/.cache/huggingface
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [ltnet]
+
+  # ── Frontend (React build, served via nginx) ────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: lt_frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+    networks: [ltnet]
+
+networks:
+  ltnet:
+    name: lt_network
+
+volumes:
+  es_data:
+    name: lt_es_data
+  redis_data:
+    name: lt_redis_data
+  mysql_data:
+    name: lt_mysql_data
+  minio_data:
+    name: lt_minio_data
+  lt_app_data:
+    name: lt_app_data
+  lt_model_cache:
+    name: lt_model_cache
+  lt_hf_cache:
+    name: lt_hf_cache

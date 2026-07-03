@@ -177,12 +177,17 @@ webdav4>=0.10.0,<0.11.0
 wechatpy>=1.8.18
 wikipedia==1.4.0
 yfinance==0.2.65
-zhipuai==2.0.1
+# zhipuai==2.0.1  # Removed: its pinned pyjwt<2.9 range is mutually incompatible with mcp>=1.28.0's
+# pyjwt[crypto]>=2.10.1 requirement (a real, unsatisfiable conflict uv's strict resolver correctly
+# rejects). Unused by this project (no ZhipuAI/Chinese-provider config anywhere in .env or
+# service_conf.yaml) and already imported defensively — rag/llm/embedding_model.py wraps it in
+# `try: from zhipuai import ZhipuAI / except ImportError: ZhipuAI = None`, so removing it changes
+# no active behavior.
 
 # ── Other Additional Core Packages ───────────────────────────────────────────
 aiosmtplib>=5.0.0
 akshare>=1.15.78,<2.0.0
-audioop-lts>=0.2.1
+audioop-lts>=0.2.1; python_version>='3.13'  # only needed where Python removed the builtin audioop module (3.13+); this image runs 3.11, which still has it natively — unconditionally pinning this broke resolution since no audioop-lts version satisfying >=0.2.1 supports Python<3.13
 azure-identity>=1.25.3
 azure-storage-file-datalake==12.16.0
 bio==1.7.1

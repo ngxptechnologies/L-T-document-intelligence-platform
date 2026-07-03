@@ -24,7 +24,11 @@ minio:
   # optional: set to false to allow self-signed certificates (e.g. in development).
   # verify: ${MINIO_VERIFY:-true}
 es:
-  hosts: 'http://${ES_HOST:-es01}:9200'
+  # Uses ES_CORE_HOST, not ES_HOST — this app's own settings (api/core/config.py) also read an
+  # env var literally named ES_HOST, but expect a full URL (e.g. "http://elasticsearch:9200"),
+  # while this template needs a bare hostname. Same name, incompatible formats; renamed here
+  # (a deployment-only template, never read outside Docker) rather than the app's config field.
+  hosts: 'http://${ES_CORE_HOST:-es01}:9200'
   username: '${ES_USER:-elastic}'
   password: '${ELASTIC_PASSWORD:-infini_rag_flow}'
 os:
