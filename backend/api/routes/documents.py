@@ -51,11 +51,18 @@ def _convert_cad_to_pdf(file_path: str) -> str:
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".gif", ".webp", ".svg"}
 _AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".wma"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".flv", ".mpeg", ".mpg", ".webm", ".wmv", ".3gp", ".mkv"}
+_PRESENTATION_EXTS = {".ppt", ".pptx"}
 
 
 def _auto_parser_id(filename: str, default: str) -> str:
     """Return the appropriate RAGFlow parser_id based on file extension."""
     ext = Path(filename).suffix.lower()
+    if ext in _PRESENTATION_EXTS:
+        # The "naive" parser (rag/app/naive.py) never supported .ppt/.pptx at all — it raises
+        # NotImplementedError for both. RAGFlow ships a dedicated "presentation" parser
+        # (rag/app/presentation.py) that specifically handles both extensions
+        # (re.search(r"\.pptx?$", ...)); it just was never auto-selected for uploads.
+        return "presentation"
     if ext in _IMAGE_EXTS:
         return "picture"
     if ext in _AUDIO_EXTS:

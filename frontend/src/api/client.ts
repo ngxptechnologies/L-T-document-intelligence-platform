@@ -14,7 +14,13 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401) {
+    // A 401 from /auth/login itself means "wrong username/password" — an expected response the
+    // login form needs to display inline, not a session-expiry signal. Redirecting here reloaded
+    // the page before LoginPage's own catch block could ever render the error message, so the
+    // banner never appeared. Every other 401 (an expired/invalid token on an authenticated
+    // request) still logs out and redirects exactly as before.
+    const isLoginRequest = typeof err.config?.url === 'string' && err.config.url.includes('/auth/login')
+    if (err.response?.status === 401 && !isLoginRequest) {
       useAuthStore.getState().logout()
       window.location.href = '/login'
       return Promise.reject(err)

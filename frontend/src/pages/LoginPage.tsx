@@ -50,7 +50,7 @@ export default function LoginPage() {
             </div>
             <div>
               <div className="text-white font-bold text-lg tracking-tight">L&T Files Assistant</div>
-              <div className="text-slate-400 text-xs">AI-powered document intelligence</div>
+              <div className="text-slate-400 text-xs">AI-Powered Document Intelligence</div>
             </div>
           </div>
 
@@ -108,7 +108,7 @@ export default function LoginPage() {
           </div>
 
           <div className="mb-8">
-            <h2 className="text-2xl font-bold text-slate-900">Welcome back</h2>
+            <h2 className="text-2xl font-bold text-slate-900">Welcome Back</h2>
             <p className="text-slate-500 text-sm mt-1">Sign in to access your projects</p>
           </div>
 

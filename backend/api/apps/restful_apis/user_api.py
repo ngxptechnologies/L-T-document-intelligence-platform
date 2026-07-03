@@ -129,7 +129,7 @@ async def login():
         user.update_date = datetime_format(datetime.now())
         user.save()
         logging.info("Login successful: user_id=%s", user.id)
-        msg = "Welcome back!"
+        msg = "Welcome Back!"
 
         return await construct_response(data=user.to_safe_dict(for_self=True), auth=user.get_id(), message=msg)
     else:
