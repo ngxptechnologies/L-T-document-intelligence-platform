@@ -64,6 +64,17 @@ pypdf>=4.0.0
 pypdfium2>=4.0.0
 mammoth>=1.6.0
 openpyxl>=3.1.0
+# deepdoc/parser/excel_parser.py (used for every .xlsx upload) does an unconditional, unguarded
+# `import pandas` at module load — not wrapped in try/except like most optional imports — so if
+# this were ever missing, EVERY Excel upload would fail outright at import time. Was only present
+# transitively (if at all) via another dependency; pinning it directly since it's a hard
+# requirement of a core, always-active parser.
+pandas>=2.0.0
+# Used by api/core/rag_log_formatter.py to print colored console highlights for which RAG
+# pipeline stage (router/retrieval) and which model (embedding/rerank/LLM) is running, plus its
+# token usage — was only present transitively before; pinned directly since our own code now
+# imports it.
+rich>=13.0.0
 python-calamine>=0.2.0
 markdown>=3.6
 html-text>=0.5.2
@@ -90,6 +101,35 @@ scikit-learn>=1.4.0
 xgboost>=2.0.0
 ranx>=0.3.19
 numba>=0.59.0
+# Required by rag/llm/embedding_model.py's LocalHuggingFaceEmbed and rag/llm/rerank_model.py's
+# LocalHuggingFaceReranker (BAAI/bge-m3 embeddings, BAAI/bge-reranker-v2-m3 reranking) — was
+# installed manually outside requirements.txt during local dev, so it was silently missing from
+# the Docker image; embedding then produced all-zero vectors, which Elasticsearch's cosine
+# similarity rejects outright ("vectors with zero magnitude"), failing every single upload.
+torch>=2.2.0
+sentence-transformers>=3.0.0
+# Required by rag/llm/rerank_model.py's LocalHuggingFaceReranker fallback path (AutoTokenizer /
+# AutoModelForSequenceClassification) for BAAI/bge-reranker-v2-m3 — same missing-dependency issue
+# as sentence-transformers above; was installed manually outside requirements.txt during local
+# dev, so reranking silently fell back to "Reranking disabled" (score 0 for every chunk) in Docker.
+transformers>=4.40.0
+# Purpose-built BGE library — both embedding_model.py and rerank_model.py already try this FIRST
+# (see "FlagEmbedding failed (No module named 'FlagEmbedding'), trying sentence-transformers..."
+# in the logs) before falling back to the slower generic sentence-transformers/transformers path.
+# Installing it removes that fallback and uses BAAI's own recommended runtime for bge-m3 /
+# bge-reranker-v2-m3, still downloaded directly from Hugging Face — no API key involved either way.
+FlagEmbedding>=1.2.10
+# FlagEmbedding pulls in Hugging Face's `datasets` library, whose OLDER releases call the removed
+# `pyarrow.PyExtensionType` API. Pinning pyarrow<14 (tried previously) is wrong — infinity-sdk
+# (already below, for the alternate Infinity doc-engine) hard-requires pyarrow>=21,<23, so
+# downgrading pyarrow makes the two unsatisfiable together. The correct fix is pinning `datasets`
+# itself to a release that no longer touches PyExtensionType and supports modern pyarrow.
+datasets>=2.19.0
+# Used internally by sentence-transformers/transformers to download BAAI/bge-m3 and
+# bge-reranker-v2-m3 from Hugging Face (confirmed in logs: "sending unauthenticated requests to
+# the HF Hub"). Was only present transitively (no direct pin), so an unrelated dependency change
+# could silently drop/downgrade it and break model downloads; pinning explicitly for safety.
+huggingface_hub>=0.23.0,<1.0.0
 
 # ── LLM (litellm pinned — 1.83+ has broken import chain) ─────────────────────
 litellm==1.82.5

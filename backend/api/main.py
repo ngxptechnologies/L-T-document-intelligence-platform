@@ -16,6 +16,14 @@ from api.core.config import settings
 logging.basicConfig(
     level=logging.DEBUG if settings.DEBUG else logging.INFO,
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+    # force=True is REQUIRED here: sitecustomize.py (auto-imported at interpreter startup, before
+    # this module) already attaches the rag_log_formatter highlight handler to the root logger, and
+    # basicConfig() is a silent no-op if the root logger already has ANY handler. Without force, the
+    # stdout StreamHandler that prints every formatted INFO log (startup banner, "Elasticsearch
+    # healthy", LLMBundle.*, [RAG], [HISTORY], etc.) was never created — so all normal logs vanished
+    # from `docker logs`. force=True re-establishes the stdout handler; the highlight handler is
+    # then re-attached by the _install_rag_log_highlights() call below so both coexist.
+    force=True,
 )
 logger = logging.getLogger("lt_assistant")
 
@@ -26,6 +34,18 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("peewee").setLevel(logging.WARNING)
 logging.getLogger("urllib3").setLevel(logging.WARNING)
+
+# Purely additive: prints a colored highlight line whenever a RAG pipeline stage (router/
+# retrieval) or a model call (embedding/rerank/LLM) logs, so it's easy to tell them apart and see
+# token usage per call — does not change or remove any existing log line.
+from api.core.rag_log_formatter import install as _install_rag_log_highlights  # noqa: E402
+from api.core.rag_log_formatter import install_delayed as _install_rag_log_highlights_delayed  # noqa: E402
+
+_install_rag_log_highlights()
+# RAGFlow's own init (common.settings.init_settings(), called later in lifespan() below) resets
+# the root logger's handlers, wiping the one just installed above — re-attach it once that's had
+# time to finish.
+_install_rag_log_highlights_delayed()
 
 
 @asynccontextmanager

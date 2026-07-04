@@ -43,9 +43,7 @@ cd docker && docker compose -f docker-compose-lt.yml up -d
 
 # 2. Install deps
 pip install uv
-uv pip install --system fastapi[all] uvicorn[standard] pydantic-settings \
-    python-jose[cryptography] passlib[bcrypt] peewee redis \
-    elasticsearch litellm python-docx python-multipart httpx
+uv pip install --system -r requirements.txt
 
 # 3. Start
 cd ..   # back to backend/
@@ -60,12 +58,43 @@ API docs: http://localhost:8000/docs
 PYTHONPATH=. uvicorn api.main:app --host 0.0.0.0 --port 8000 --workers 4
 ```
 
-Or with Docker:
+Or with Docker (backend container only):
 ```bash
 cd ..   # repo root
 docker build -f Dockerfile.lt -t lt-assistant .
 docker run -p 8000:8000 --env-file backend/.env lt-assistant
 ```
+
+### Full stack in one command (recommended)
+
+`docker-compose.prod.yml` (repo root) starts the entire application — Elasticsearch, Redis,
+MySQL, MinIO, backend API, task_executor worker, and the frontend — replacing the 4 separate
+terminals used in local dev (vite, `docker-compose-lt.yml`, task_executor, uvicorn). This is
+also what you run on a deployment server; the same file works unchanged.
+
+```bash
+cd ..   # repo root
+docker compose -f docker-compose.prod.yml up -d --build   # first run / after code changes
+docker compose -f docker-compose.prod.yml up -d           # subsequent restarts (no rebuild)
+```
+
+Then open **http://localhost** (frontend, served by nginx) — not port 5173, that's only the
+Vite dev server used in local dev.
+
+To stop (keeps all data — uploaded docs, DB, indexed chunks — in named volumes):
+```bash
+docker compose -f docker-compose.prod.yml down
+```
+
+View logs:
+```bash
+docker logs -f lt_backend
+docker logs -f lt_task_executor
+docker compose -f docker-compose.prod.yml logs -f   # all services, interleaved
+```
+
+Deploying to a real server uses this same file — just populate `backend/.env` with production
+secrets/API keys and put a reverse proxy (or Cloudflare Tunnel) in front for HTTPS/a real domain.
 
 ## Environment Variables
 

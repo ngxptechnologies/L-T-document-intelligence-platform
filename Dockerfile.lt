@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
     gettext-base \
+    unixodbc \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -24,14 +25,39 @@ WORKDIR /app
 COPY backend/requirements.txt ./backend/requirements.txt
 
 # Install Python dependencies
-RUN pip install --no-cache-dir uv && \
-    uv pip install --no-cache-dir --system -r ./backend/requirements.txt
+# Uses a BuildKit cache mount instead of --no-cache-dir: previously, ANY change to
+# requirements.txt (even adding one line) forced uv to re-download every package from scratch,
+# including torch/transformers (~2-4GB) — the biggest cause of slow rebuilds. The cache mount
+# persists downloaded wheels across builds on this machine, so only the changed/new packages
+# actually re-download next time; the resulting image layer is unaffected either way.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    pip install uv && \
+    uv pip install --system -r ./backend/requirements.txt && \
+    # `crawl4ai` transitively pulls in `unclecode-litellm`, a fork that installs into the SAME
+    # `litellm/` package folder as our pinned `litellm==1.82.5`. Whichever installs last partially
+    # overwrites the other's files, leaving an inconsistent mix — e.g. `litellm/caching/
+    # redis_cache.py` (from one package) importing a symbol from `litellm/types/caching.py` (from
+    # the other) that doesn't exist there, crashing task_executor on import before any app code
+    # runs. Force-reinstalling the real litellm last guarantees its files always win.
+    uv pip install --system --reinstall --no-deps litellm==1.82.5
+
+# rag_tokenizer.py (used for every document, not just one file type) calls nltk's word_tokenize/
+# lemmatizer at chunking time — without these downloaded ahead of time, every upload failed with
+# "Resource punkt_tab not found" the first time chunking ran inside the container. This mirrors
+# the same nltk.download step already documented in backend/README.md for local dev, which was
+# never carried over into the Docker image.
+RUN python -c "import nltk; nltk.download('punkt'); nltk.download('punkt_tab'); nltk.download('wordnet'); nltk.download('averaged_perceptron_tagger'); nltk.download('averaged_perceptron_tagger_eng')"
 
 # Copy backend source
 COPY backend/ ./backend/
 
 # Set PYTHONPATH so all RAGFlow internals resolve
 ENV PYTHONPATH=/app/backend
+# Silences the harmless "You're using a XLMRobertaTokenizerFast tokenizer..." advisory notice
+# from the reranker's tokenizer — informational only (not an error), started appearing now that
+# reranking actually runs (it was previously disabled due to the missing torch/FlagEmbedding
+# dependencies already fixed). Pure logging noise reduction, no behavior change.
+ENV TRANSFORMERS_NO_ADVISORY_WARNINGS=1
 
 # Create data directories
 RUN mkdir -p /app/data/uploads /app/data/logs /app/data/reports

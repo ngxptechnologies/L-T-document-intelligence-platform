@@ -31,7 +31,11 @@ services:
     volumes:
       - es_data:/usr/share/elasticsearch/data
     ports:
-      - "9200:9200"
+      # Bound to 127.0.0.1 (host-only) instead of 0.0.0.0 — Elasticsearch must never be reachable
+      # from the network/internet. Inter-container traffic uses the ltnet network, not this
+      # published port, so binding to localhost changes nothing for the app; it only keeps the
+      # port accessible for local debugging on this machine while closing external exposure.
+      - "127.0.0.1:9200:9200"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health | grep -v red"]
       interval: 30s
@@ -55,7 +59,8 @@ services:
     volumes:
       - redis_data:/data
     ports:
-      - "6379:6379"
+      # Host-only (see Elasticsearch note above) — Redis must not be internet-reachable.
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "infini_rag_flow", "--no-auth-warning", "ping"]
       interval: 10s
@@ -76,7 +81,8 @@ services:
     volumes:
       - mysql_data:/var/lib/mysql
     ports:
-      - "3306:3306"
+      # Host-only (see Elasticsearch note above) — MySQL must not be internet-reachable.
+      - "127.0.0.1:3306:3306"
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max_allowed_packet=1073741824
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pinfini_rag_flow"]
@@ -102,8 +108,10 @@ services:
     volumes:
       - minio_data:/data
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      # Host-only (see Elasticsearch note above) — MinIO API (9000) and console (9001) must not be
+      # internet-reachable.
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
       interval: 30s
@@ -121,33 +129,35 @@ services:
     env_file:
       - backend/.env
     environment:
-      # Point this app's own settings (api/core/config.py) at the compose network's
-      # service names instead of the local-dev "localhost" defaults in backend/.env.
-      # This app's REDIS_HOST/REDIS_PASSWORD fields (used by system.py's health check) share the
-      # exact same env var names as the RAGFlow core template below — no collision in value here
-      # since both need the real password once the redis container requires one (see redis
-      # service's --requirepass), unlike the ES_HOST case which needed renaming.
+      # Only these two need overriding here — their backend/.env values (localhost) are correct
+      # for local dev but unreachable from inside this container. Every other Docker-network
+      # credential (MYSQL_HOST, REDIS_HOST/PASSWORD, ES_CORE_HOST, MINIO_HOST, etc.) now lives
+      # directly in backend/.env (loaded via env_file above) instead of being duplicated here.
       - ES_HOST=http://elasticsearch:9200
       - REDIS_URL=redis://:infini_rag_flow@redis:6379/0
-      # Substituted into backend/conf/service_conf.yaml (RAGFlow core config) by
-      # entrypoint.lt.sh at container startup — see backend/docker/service_conf.yaml.template.
-      - MYSQL_HOST=mysql
-      - MYSQL_USER=root
-      - MYSQL_PASSWORD=infini_rag_flow
-      - MYSQL_DBNAME=rag_flow
-      - REDIS_HOST=redis
-      - REDIS_PASSWORD=infini_rag_flow
-      - ES_CORE_HOST=elasticsearch
-      - ES_USER=
-      - ELASTIC_PASSWORD=
-      - MINIO_HOST=minio
-    command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+      # torch/onnxruntime/numpy each default to using ALL host CPU cores for their own internal
+      # threading — with 2 uvicorn workers (each loading its own copy of the BGE embedding/rerank
+      # models) plus task_executor and Elasticsearch all doing the same simultaneously, this
+      # caused severe CPU oversubscription, slowing down every endpoint (not just doc-heavy ones)
+      # after torch/transformers/FlagEmbedding were added. Capping thread counts here prevents
+      # any single process from monopolizing all cores.
+      - OMP_NUM_THREADS=2
+      - MKL_NUM_THREADS=2
+      - TOKENIZERS_PARALLELISM=false
+    # Reduced from 2 workers to 1 — 2 workers meant the embedding/rerank models were loaded into
+    # memory twice and both processes competed for CPU during every inference call. FastAPI's own
+    # async handling covers request concurrency without needing a second full worker process here.
+    command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
     volumes:
       - lt_app_data:/app/data
       - lt_model_cache:/app/backend/rag/res/deepdoc
       - lt_hf_cache:/root/.cache/huggingface
     ports:
-      - "8000:8000"
+      # Host-only — the frontend's nginx reaches the backend over the ltnet Docker network
+      # (proxy_pass http://backend:8000), NOT via this published port, so the UI is unaffected.
+      # This just closes direct external access to the raw API; only the frontend (port 80) needs
+      # to be publicly reachable. Still accessible at localhost:8000 for local debugging / API docs.
+      - "127.0.0.1:8000:8000"
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -171,20 +181,21 @@ services:
     env_file:
       - backend/.env
     environment:
+      # Same rationale as the backend service above — only ES_HOST/REDIS_URL need overriding;
+      # the rest come from backend/.env via env_file.
       - ES_HOST=http://elasticsearch:9200
       - REDIS_URL=redis://:infini_rag_flow@redis:6379/0
-      - MYSQL_HOST=mysql
-      - MYSQL_USER=root
-      - MYSQL_PASSWORD=infini_rag_flow
-      - MYSQL_DBNAME=rag_flow
-      - REDIS_HOST=redis
-      - REDIS_PASSWORD=infini_rag_flow
-      - ES_CORE_HOST=elasticsearch
-      - ES_USER=
-      - ELASTIC_PASSWORD=
-      - MINIO_HOST=minio
       - PYTHONPATH=/app/backend
+      # Same CPU-oversubscription rationale as the backend service above.
+      - OMP_NUM_THREADS=2
+      - MKL_NUM_THREADS=2
+      - TOKENIZERS_PARALLELISM=false
     command: ["python", "-m", "rag.svr.task_executor"]
+    # Overrides Dockerfile.lt's inherited HEALTHCHECK, which curls the uvicorn HTTP endpoint —
+    # task_executor is a background worker with no HTTP server, so that check can never pass and
+    # always shows "unhealthy" even when the worker is running correctly (see logs).
+    healthcheck:
+      disable: true
     working_dir: /app/backend
     volumes:
       - lt_app_data:/app/data
