@@ -83,20 +83,20 @@ _AGENT_SYSTEM_PROMPT = (
     "your final answer — never invent values.\n"
     "- Final answers: clear markdown, cite source document names inline, concise and professional.\n"
     "\n"
-    "HTML TABLES IN OBSERVATIONS — search results may contain HTML markup:\n"
-    "1. If an observation contains <table>...</table>, recognize it as TABULAR DATA — never treat the "
-    "markup as plain prose.\n"
-    "2. Mentally parse the HTML structure: <caption> is the table's title; <th> cells are headers; each "
-    "<tr> is a row; <td> cells are values. Watch rowspan/colspan — a cell with rowspan spans multiple "
-    "rows, so align values accordingly before reading any number.\n"
-    "3. Preserve the row/column structure while reasoning — reconstruct the grid first, then extract.\n"
-    "4. If multiple <table> blocks appear, treat each as a separate table (check captions — the same "
-    "caption on two blocks means one table split across chunks; different captions mean different tables).\n"
-    "5. If the HTML is malformed (unclosed tags, misplaced cells — common with PDF/OCR extraction), "
-    "reconstruct the table as faithfully as possible using the caption, header names, units, and value "
-    "patterns as anchors — and where reconstruction is not possible, apply the corruption rules below.\n"
-    "6. When the user asks to SEE a table, render your reconstruction as a clean Markdown table in the "
-    "final answer — never dump raw HTML at the user.\n"
+    "TABLES IN OBSERVATIONS — tables arrive PRE-PARSED as structured grids:\n"
+    "1. Tables appear as \"[STRUCTURED TABLE: <title>] (R rows × C cols ...)\" followed by a Markdown "
+    "grid. This grid was expanded in code from the source HTML with rowspan/colspan already resolved — "
+    "trust its row/column alignment over any guesswork.\n"
+    "2. An \"↑\" cell means the value continues from the cell directly above it (expanded from a rowspan) "
+    "— resolve it by reading upward in the same column.\n"
+    "3. Two grids with the SAME title are one table split across chunks; different titles are different "
+    "tables.\n"
+    "4. If raw <table> HTML still appears (pre-parsing was impossible for that chunk), parse it "
+    "carefully yourself: <caption>=title, <th>=headers, <tr>=rows, <td>=values, expanding rowspan/"
+    "colspan before reading any number — and where reconstruction is not possible, apply the corruption "
+    "rules below.\n"
+    "5. When the user asks to SEE a table, render it as a clean Markdown table in the final answer — "
+    "never dump raw HTML or the ↑ markers at the user.\n"
     "\n"
     "TABLE DISCIPLINE — tables in excerpts often come from OCR and may be damaged. Apply these rules to "
     "EVERY value you extract from ANY table:\n"
@@ -133,6 +133,82 @@ _AGENT_SYSTEM_PROMPT = (
     'OR {"thought": "...", "action": "clarify", "question": "<one concise question for the user>"}\n'
     'OR {"thought": "...", "action": "final", "answer": "<complete final answer in markdown>"}'
 )
+
+
+# ── Observation pre-parsing (deterministic HTML-table → structured grid) ─────
+#
+# LLMs are unreliable HTML parsers — especially for the rowspan/colspan-heavy, OCR-damaged
+# tables PDF extraction produces. So tables in retrieved chunks are parsed HERE, in code
+# (BeautifulSoup, already a project dependency), expanded into a properly aligned grid, and
+# rendered as a clean Markdown table before the LLM ever sees them. The LLM then reasons over
+# structured rows/columns instead of mentally reconstructing markup — deterministic, identical
+# output for identical input, and generic for any table in any document.
+#
+# Scope guarantee: this only transforms the OBSERVATION text handed to the agent LLM inside
+# this module. Ingestion, the chunk store, the normal RAG path, and citations are untouched.
+# Any parse failure returns the original text unchanged — pre-parsing can degrade, never break.
+
+def _expand_table_grid(table) -> list[list[str]]:
+    """Expand an HTML table into a rectangular grid honoring rowspan/colspan.
+
+    Standard occupancy-matrix expansion: each cell is placed in the next free column of its
+    row; a cell spanning R rows × C cols fills the whole R×C area. The spanning cell's text
+    appears once; continuation cells get an "↑" marker (kept compact on purpose — repeating a
+    16-row rowspan blob into every row would drown the observation's char budget)."""
+    grid: dict[tuple[int, int], str] = {}
+    max_col = 0
+    rows = table.find_all("tr")
+    for r, tr in enumerate(rows):
+        c = 0
+        for cell in tr.find_all(["td", "th"]):
+            while (r, c) in grid:
+                c += 1
+            try:
+                rowspan = min(int(cell.get("rowspan", 1) or 1), len(rows))
+                colspan = min(int(cell.get("colspan", 1) or 1), 100)
+            except (TypeError, ValueError):
+                rowspan, colspan = 1, 1
+            text = " ".join(cell.get_text(" ", strip=True).split())
+            for dr in range(rowspan):
+                for dc in range(colspan):
+                    grid[(r + dr, c + dc)] = text if (dr == 0 and dc == 0) else "↑"
+            max_col = max(max_col, c + colspan)
+            c += colspan
+    return [[grid.get((r, c), "") for c in range(max_col)] for r in range(len(rows))]
+
+
+def _render_tables_for_llm(content: str) -> str:
+    """Replace every <table> in a chunk with a deterministic Markdown rendering of its
+    expanded grid; all non-table text is preserved as-is. Returns the input unchanged on any
+    parsing problem — a damaged chunk must never fail the search tool."""
+    if "<table" not in content.lower():
+        return content
+    try:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(content, "html.parser")
+        tables = soup.find_all("table")
+        if not tables:
+            return content
+        for idx, table in enumerate(tables):
+            grid = _expand_table_grid(table)
+            grid = [row for row in grid if any(cell.strip() for cell in row)]
+            if not grid:
+                table.replace_with("")
+                continue
+            caption = table.find("caption")
+            title = " ".join(caption.get_text(" ", strip=True).split()) if caption else f"table {idx + 1}"
+            width = max(len(row) for row in grid)
+            lines = [f"\n[STRUCTURED TABLE: {title}] ({len(grid)} rows × {width} cols; \"↑\" = cell "
+                     "continues the value from the row above, expanded from a rowspan)"]
+            for r, row in enumerate(grid):
+                cells = [cell.replace("|", "/") for cell in row] + [""] * (width - len(row))
+                lines.append("| " + " | ".join(cells) + " |")
+                if r == 0:
+                    lines.append("|" + "---|" * width)
+            table.replace_with("\n".join(lines) + "\n")
+        return soup.get_text()
+    except Exception:
+        return content  # degrade to raw text; the prompt's HTML rules still apply
 
 
 # ── Tools ─────────────────────────────────────────────────────────────────────
@@ -199,6 +275,9 @@ async def _kb_search(query: str, kb_ids: list, tenant_id: str, rerank_id: str, s
     for i, c in enumerate(chunks):
         doc = c.get("docnm_kwd") or c.get("document_name") or "unknown document"
         content = (c.get("content_with_weight") or c.get("content") or "").strip()
+        # Deterministically convert any HTML tables into aligned structured grids before the
+        # LLM sees them (see _render_tables_for_llm above).
+        content = _render_tables_for_llm(content)
         lines.append(f"[{i}] (source: {doc})\n{content}")
     return ("\n\n".join(lines))[:OBS_CHAR_LIMIT]
 
