@@ -137,6 +137,53 @@ def _enqueue_parse(doc_id: str, kb_id: str):
         logging.getLogger(__name__).warning(f"Failed to queue parse task for {doc_id}: {e}")
 
 
+def _live_progress(d) -> float:
+    """Page-weighted live document progress.
+
+    Large documents are split into sequential page-batch tasks (task_service.py: ~12 pages per
+    task), and the stored document `progress` is a coarse aggregate that lags behind — so the UI
+    bar sat at ~1% through a whole batch and then leapt (1% → 40%) each time a batch finished.
+    This computes progress on-demand from the live task rows instead, weighting each task by the
+    number of pages it covers:
+
+        progress = Σ(task_progress × pages_in_task) / total_pages
+
+    A 37-page doc (3 batches) then ramps ~7% → 12% → 19% → ... instead of stair-stepping, and the
+    granularity scales with document size automatically (more pages → more batches → smoother) —
+    no per-file-type logic needed. Non-paginated formats (txt/xlsx: a single whole-document task
+    whose to_page is a huge sentinel) weigh as one unit, same behavior as before. Falls back to
+    the stored value on any problem — progress display must never break a listing."""
+    stored = float(getattr(d, "progress", 0) or 0)
+    if stored >= 1 or stored < 0:  # done or failed — the stored value is authoritative
+        return stored
+    try:
+        from api.db.services.task_service import TaskService
+        tasks = TaskService.query(doc_id=str(d.id))
+        if not tasks:
+            return stored
+        total_weight = 0.0
+        weighted = 0.0
+        for t in tasks:
+            frm = int(getattr(t, "from_page", 0) or 0)
+            to = int(getattr(t, "to_page", 0) or 0)
+            pages = to - frm
+            # Whole-document sentinel (non-paginated formats) or degenerate range → 1 unit.
+            weight = float(pages) if 0 < pages <= 10000 else 1.0
+            p = float(getattr(t, "progress", 0) or 0)
+            if p < 0:  # a failed task — surface the stored (failure-aware) value instead
+                return stored
+            weighted += min(p, 1.0) * weight
+            total_weight += weight
+        if total_weight <= 0:
+            return stored
+        live = weighted / total_weight
+        # The stored aggregate occasionally runs ahead right at completion boundaries — never
+        # show the bar moving backwards.
+        return round(max(stored, min(live, 1.0)), 4)
+    except Exception:
+        return stored
+
+
 def _fmt_doc(d) -> dict:
     return {
         "id": str(d.id),
@@ -147,7 +194,7 @@ def _fmt_doc(d) -> dict:
         "status": getattr(d, "run", "pending"),
         "chunk_count": getattr(d, "chunk_num", 0),
         "token_count": getattr(d, "token_num", 0),
-        "progress": float(getattr(d, "progress", 0)),
+        "progress": _live_progress(d),
         "message": getattr(d, "progress_msg", ""),
         "created_at": _ts(getattr(d, "create_time", "")),
     }
@@ -442,7 +489,7 @@ async def document_status(project_id: str, doc_id: str, user: AuthUser):
         return {
             "id": doc_id,
             "status": getattr(doc, "run", "pending"),
-            "progress": float(getattr(doc, "progress", 0)),
+            "progress": _live_progress(doc),
             "message": getattr(doc, "progress_msg", ""),
             "chunk_count": getattr(doc, "chunk_num", 0),
         }
