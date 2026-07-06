@@ -121,9 +121,17 @@ _INTENT_ROUTER_PROMPT = (
     "about the CONTENT inside those files. File names are metadata, not searchable document content, so this "
     "must be answered from the actual file list rather than by searching file contents. Set to false for "
     "everything else, including content summaries.\n\n"
+    "Step 5 — does this task require MULTIPLE dependent steps or real computation, beyond retrieval?\n"
+    'Set "needs_agent": true ONLY if answering correctly requires chaining several operations that a '
+    "single retrieval pass cannot do — e.g. comparing or ranking values that must first be gathered "
+    "from different documents or many separate records (\"which crew has the highest productivity "
+    "across all reports\"), cross-checking one document's figures against another's, or performing a "
+    "calculation on extracted values and then using the result. Set false for anything answerable by "
+    "retrieving and reading passages — including summaries and simple lookups, even broad ones. "
+    "When uncertain, set false: the standard pipeline is faster and preferred.\n\n"
     'Output format: {"is_greeting": true|false, "reply": "<only when is_greeting is true, else empty string>", '
     '"retrieval_query": "<the query to search with, empty when is_greeting or wants_file_list is true>", '
-    '"needs_broad_context": true|false, "wants_file_list": true|false}'
+    '"needs_broad_context": true|false, "wants_file_list": true|false, "needs_agent": true|false}'
 )
 
 
@@ -137,7 +145,7 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None) -> 
     LLM call or its prompt."""
     fallback = {
         "is_greeting": False, "reply": "", "retrieval_query": message,
-        "needs_broad_context": False, "wants_file_list": False,
+        "needs_broad_context": False, "wants_file_list": False, "needs_agent": False,
     }
     try:
         from api.db.services.llm_service import LLMBundle
@@ -162,6 +170,7 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None) -> 
             "retrieval_query": retrieval_query,
             "needs_broad_context": needs_broad_context,
             "wants_file_list": wants_file_list,
+            "needs_agent": bool(parsed.get("needs_agent")),
         }
     except Exception:
         import logging
@@ -411,8 +420,8 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
         intent = await _classify_intent(message, tenant_id, llm_id or None)
 
         _rag_log.info(
-            "[RAG] router session=%s is_greeting=%s needs_broad_context=%s wants_file_list=%s original_query=%r%s",
-            session_id, intent["is_greeting"], intent["needs_broad_context"], intent["wants_file_list"], message,
+            "[RAG] router session=%s is_greeting=%s needs_broad_context=%s wants_file_list=%s needs_agent=%s original_query=%r%s",
+            session_id, intent["is_greeting"], intent["needs_broad_context"], intent["wants_file_list"], intent.get("needs_agent"), message,
             "" if intent["is_greeting"] or intent["retrieval_query"] == message
             else f" rewritten_query={intent['retrieval_query']!r}",
         )
@@ -451,6 +460,34 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
             return
 
         retrieval_query = intent["retrieval_query"]
+
+        # ── Agentic path (additive) ───────────────────────────────────────────
+        # Only multi-step analysis tasks (needs_agent, set conservatively by the router) go
+        # through the autonomous Analysis Agent: a bounded think→act→observe loop that can
+        # search the KB repeatedly with refined queries, run exact computations, and ask the
+        # user ONE clarifying question when the request is genuinely ambiguous. ANY failure —
+        # timeout, malformed agent output, step exhaustion — falls through to the unchanged
+        # RAG pipeline below, so this branch can degrade but never break chat.
+        if intent.get("needs_agent"):
+            try:
+                from api.agents.analysis_agent import run_analysis_agent, AgentUnavailable, WALL_TIMEOUT_SECONDS
+                _rag_log.info("[RAG] agent start session=%s query=%r", session_id, message)
+                result = await asyncio.wait_for(
+                    run_analysis_agent(message, kb_ids, tenant_id, llm_id or None, rerank_id),
+                    timeout=WALL_TIMEOUT_SECONDS + 15,  # outer belt over the agent's own inner timeout
+                )
+                reply = result["answer"]
+                refs = result.get("reference") or {}
+                yield f"data: {json.dumps({'type': 'delta', 'content': reply})}\n\n"
+                messages.append({"role": "assistant", "content": reply, "reference": refs})
+                ConversationService.update_by_id(session_id, {"message": messages})
+                yield f"data: {json.dumps({'type': 'done', 'answer': reply, 'references': _fmt_references(refs)})}\n\n"
+                yield "data: [DONE]\n\n"
+                return
+            except (AgentUnavailable, asyncio.TimeoutError):
+                _rag_log.warning("[RAG] agent unavailable for session=%s — using standard RAG path", session_id)
+            except Exception:
+                logging.getLogger(__name__).warning("Agent path failed unexpectedly — using standard RAG path", exc_info=True)
 
         base_similarity_threshold = getattr(dialog, "similarity_threshold", 0.2)
         base_top_k = getattr(dialog, "top_n", 10)

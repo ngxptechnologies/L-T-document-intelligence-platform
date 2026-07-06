@@ -1,0 +1,280 @@
+"""
+Analysis Agent — the agentic orchestration layer's first agent.
+
+A single autonomous tool-using agent implementing a bounded think → act → observe → decide loop
+(ReAct pattern) for complex, multi-step questions that the fixed RAG pipeline cannot answer in
+one retrieval pass: cross-document comparison, ranking, counting, and computation over many
+records, and multi-source gathering. Simple questions never reach this module — the intent
+router in api/routes/chat.py only sets needs_agent=true for genuinely multi-step tasks, and any
+failure here falls back to the unchanged RAG path, so this layer is strictly additive.
+
+Design decisions (production guardrails — none of these are optional):
+  * MAX_STEPS caps the loop — the agent may re-search / rework, but never unbounded.
+  * WALL_TIMEOUT_SECONDS caps total time — on breach we raise AgentUnavailable and the caller
+    falls back to plain RAG, so the user always gets an answer.
+  * Every observation is truncated to OBS_CHAR_LIMIT so the context (and cost) stays bounded.
+  * Grounding: the reasoning prompt forbids answering from model memory; every fact must come
+    from a tool observation, and the final answer must name its source documents.
+  * Tools are deliberately few (kb_search + compute) — more tools measurably degrade tool-choice
+    accuracy; add new ones only with an eval-set check.
+  * No new frameworks: reuses LLMBundle (litellm underneath) and settings.retriever — the exact
+    same retrieval (hybrid search + rerank) the RAG path uses, wrapped as a callable tool.
+
+The retrieval tool mirrors the retrieval portion of dialog_service.async_ask() rather than
+importing RAGFlow's canvas machinery: the canvas/DSL layer expects tenant-configured agent
+graphs, which this app doesn't use; calling settings.retriever directly keeps the agent thin,
+testable, and independent of vendored orchestration state.
+"""
+import asyncio
+import json
+import logging
+import time
+
+_log = logging.getLogger("lt_rag_pipeline")
+
+# ── Guardrails ────────────────────────────────────────────────────────────────
+MAX_STEPS = 5                # hard cap on tool calls per request
+WALL_TIMEOUT_SECONDS = 110   # total wall-clock budget; breach → fallback to plain RAG
+OBS_CHAR_LIMIT = 8000        # per-observation truncation (bounds context growth and cost)
+MAX_PARSE_RETRIES = 1        # one corrective retry on malformed JSON, then give up to fallback
+
+
+class AgentUnavailable(Exception):
+    """Raised when the agent cannot produce a trustworthy answer (timeout, malformed output,
+    step exhaustion without a final answer). The caller falls back to the plain RAG path —
+    the user must always receive an answer, never an agent stack trace."""
+
+
+_AGENT_SYSTEM_PROMPT = (
+    "You are an autonomous analysis agent for L&T construction and engineering project documents. "
+    "You solve multi-step questions by reasoning and calling tools. You NEVER answer from your own "
+    "training knowledge — every fact, figure, and name in your final answer must come from tool results.\n"
+    "\n"
+    "TOOLS available to you:\n"
+    '1. kb_search — search the uploaded project documents. Input: a focused search query. Returns the '
+    "most relevant document excerpts with their source document names. Call it multiple times with "
+    "different or refined queries if one search does not surface everything you need (e.g. search once "
+    "per entity being compared).\n"
+    '2. compute — perform exact arithmetic over records you extracted from search results. Input: an '
+    'operation ("sum", "avg", "max", "min", "count", "sort_desc", "sort_asc") and a list of records '
+    '[{"label": "<name>", "value": <number>}]. Returns the exact result. ALWAYS use this for totals, '
+    "rankings, and comparisons instead of doing arithmetic in your head.\n"
+    "\n"
+    "PROCESS — follow it every turn:\n"
+    "1. THINK: break the question into the concrete steps needed. Keep the thought short.\n"
+    "2. ACT: choose exactly ONE action for this turn.\n"
+    "3. After you receive an OBSERVATION, judge it: does it actually contain what the question needs? "
+    "If the excerpts are irrelevant or incomplete, search again with a sharper query (different wording, "
+    "specific entity names, table/section terms) instead of settling for weak evidence.\n"
+    "4. Before finishing, verify: does your draft answer address the FULL question, is every number "
+    "taken from an observation or a compute result, and are the sources named? Only then finish.\n"
+    "\n"
+    "CLARIFICATION RULE: if the request is genuinely ambiguous or missing information you cannot get "
+    "from the documents (e.g. which of two similarly-named items the user means), ask ONE concise "
+    "clarifying question using the clarify action instead of guessing. Do NOT clarify when a reasonable "
+    "reading exists — prefer acting.\n"
+    "\n"
+    "HARD RULES:\n"
+    "- One action per turn. Never fabricate observations.\n"
+    "- For rankings/comparisons: first gather ALL candidate records via kb_search (multiple searches if "
+    "needed), then run compute on the real extracted values, then answer with only the records that "
+    "genuinely satisfy the asked condition.\n"
+    "- If after searching the documents simply do not contain the needed information, say so honestly in "
+    "your final answer — never invent values.\n"
+    "- Final answers: clear markdown, cite source document names inline, concise and professional.\n"
+    "\n"
+    "OUTPUT FORMAT — respond with ONLY one JSON object, no markdown fences, no prose outside it:\n"
+    '{"thought": "<brief reasoning>", "action": "kb_search", "query": "<search query>"}\n'
+    'OR {"thought": "...", "action": "compute", "operation": "<op>", "records": [{"label": "...", "value": 1.0}]}\n'
+    'OR {"thought": "...", "action": "clarify", "question": "<one concise question for the user>"}\n'
+    'OR {"thought": "...", "action": "final", "answer": "<complete final answer in markdown>"}'
+)
+
+
+# ── Tools ─────────────────────────────────────────────────────────────────────
+
+async def _kb_search(query: str, kb_ids: list, tenant_id: str, rerank_id: str, state: dict) -> str:
+    """Hybrid search + rerank over the project's knowledge bases — the same retrieval the RAG
+    path uses (mirrors the retrieval portion of dialog_service.async_ask). Accumulates raw
+    chunks/doc_aggs into `state` so the final answer can ship real citations."""
+    from api.db.services.knowledgebase_service import KnowledgebaseService
+    from api.db.services.llm_service import LLMBundle
+    from api.db.joint_services.tenant_model_service import get_model_config_from_provider_instance
+    from common.constants import LLMType
+    from common import settings as _cs
+
+    kbs = KnowledgebaseService.get_by_ids(kb_ids)
+    if not kbs:
+        return "ERROR: no knowledge base available."
+    embedding_list = list({kb.embd_id for kb in kbs})
+    embd_owner = kbs[0].tenant_id
+    embd_mdl = LLMBundle(embd_owner, get_model_config_from_provider_instance(embd_owner, LLMType.EMBEDDING, embedding_list[0]))
+    rerank_mdl = None
+    if rerank_id:
+        try:
+            rerank_mdl = LLMBundle(tenant_id, get_model_config_from_provider_instance(tenant_id, LLMType.RERANK, rerank_id))
+        except Exception:
+            rerank_mdl = None  # rerank is an enhancement, never a blocker
+
+    kbinfos = await _cs.retriever.retrieval(
+        question=query,
+        embd_mdl=embd_mdl,
+        tenant_ids=list({kb.tenant_id for kb in kbs}),
+        kb_ids=kb_ids,
+        page=1,
+        page_size=12,
+        similarity_threshold=0.1,
+        vector_similarity_weight=0.5,
+        top=1024,
+        doc_ids=[],
+        aggs=True,
+        rerank_mdl=rerank_mdl,
+    )
+    chunks = kbinfos.get("chunks", []) or []
+    # Accumulate for citations, deduped by chunk id across all searches this run.
+    for c in chunks:
+        cid = c.get("chunk_id") or c.get("id") or id(c)
+        if cid not in state["seen_chunk_ids"]:
+            state["seen_chunk_ids"].add(cid)
+            state["chunks"].append(c)
+    for d in kbinfos.get("doc_aggs", []) or []:
+        did = d.get("doc_id")
+        if did and did not in state["seen_doc_ids"]:
+            state["seen_doc_ids"].add(did)
+            state["doc_aggs"].append(d)
+
+    if not chunks:
+        return "No relevant excerpts found for this query. Try a different or more specific query."
+    lines = []
+    for i, c in enumerate(chunks):
+        doc = c.get("docnm_kwd") or c.get("document_name") or "unknown document"
+        content = (c.get("content_with_weight") or c.get("content") or "").strip()
+        lines.append(f"[{i}] (source: {doc})\n{content}")
+    return ("\n\n".join(lines))[:OBS_CHAR_LIMIT]
+
+
+def _compute(operation: str, records: list) -> str:
+    """Exact, safe aggregation over labeled numeric records. Pure Python — no eval, no code
+    execution — so a hallucinated payload can at worst produce an error string, never run code."""
+    op = str(operation or "").strip().lower()
+    cleaned = []
+    for r in records or []:
+        try:
+            cleaned.append((str(r.get("label", "?")), float(r.get("value"))))
+        except (TypeError, ValueError):
+            continue
+    if not cleaned:
+        return "ERROR: no valid numeric records supplied. Provide records as [{label, value}]."
+    values = [v for _, v in cleaned]
+    if op == "sum":
+        return f"sum = {sum(values):g} (over {len(values)} records)"
+    if op == "avg":
+        return f"avg = {sum(values) / len(values):g} (over {len(values)} records)"
+    if op == "count":
+        return f"count = {len(values)}"
+    if op in ("max", "min"):
+        lbl, val = (max if op == "max" else min)(cleaned, key=lambda kv: kv[1])
+        return f"{op} = {val:g} ({lbl})"
+    if op in ("sort_desc", "sort_asc"):
+        ordered = sorted(cleaned, key=lambda kv: kv[1], reverse=(op == "sort_desc"))
+        return "sorted: " + "; ".join(f"{lbl}={val:g}" for lbl, val in ordered)
+    return f"ERROR: unknown operation '{op}'. Use sum/avg/max/min/count/sort_desc/sort_asc."
+
+
+def _merge_references(state: dict) -> dict:
+    """Shape the accumulated retrieval results like async_ask's reference payload so
+    chat.py's _fmt_references / frontend citation rendering work unchanged."""
+    try:
+        from rag.prompts.generator import chunks_format
+        formatted = chunks_format({"chunks": state["chunks"]})
+    except Exception:
+        formatted = []
+    return {"chunks": formatted, "doc_aggs": state["doc_aggs"]}
+
+
+# ── The agent loop ────────────────────────────────────────────────────────────
+
+async def run_analysis_agent(question: str, kb_ids: list, tenant_id: str,
+                             llm_id: str | None, rerank_id: str) -> dict:
+    """Run the bounded think→act→observe loop. Returns
+        {"answer": str, "reference": dict, "clarify": bool, "steps": int}
+    Raises AgentUnavailable on timeout / malformed output / step exhaustion, which the caller
+    treats as "use the plain RAG path instead"."""
+    from api.db.services.llm_service import LLMBundle
+    from api.db.joint_services.tenant_model_service import get_model_config_from_provider_instance
+    from common.constants import LLMType
+
+    model_config = get_model_config_from_provider_instance(tenant_id, LLMType.CHAT, llm_id or None)
+    mdl = LLMBundle(tenant_id, model_config)
+
+    state = {"chunks": [], "doc_aggs": [], "seen_chunk_ids": set(), "seen_doc_ids": set()}
+    convo = [{"role": "user", "content": f"Question: {question}"}]
+    started = time.monotonic()
+    parse_retries = 0
+
+    for step in range(1, MAX_STEPS + 1):
+        if time.monotonic() - started > WALL_TIMEOUT_SECONDS:
+            _log.warning("[RAG] agent timeout after %d steps — falling back to RAG", step - 1)
+            raise AgentUnavailable("wall timeout")
+
+        txt = await mdl.async_chat(_AGENT_SYSTEM_PROMPT, convo, {"temperature": 0.0})
+        txt = (txt or "").strip()
+        start, end = txt.find("{"), txt.rfind("}")
+        try:
+            decision = json.loads(txt[start:end + 1]) if start != -1 and end != -1 else None
+        except json.JSONDecodeError:
+            decision = None
+        if not isinstance(decision, dict) or not decision.get("action"):
+            if parse_retries < MAX_PARSE_RETRIES:
+                parse_retries += 1
+                convo.append({"role": "assistant", "content": txt})
+                convo.append({"role": "user", "content": "Your reply was not a single valid JSON action object. Respond again with ONLY the JSON object in the required format."})
+                continue
+            _log.warning("[RAG] agent produced unparseable output — falling back to RAG")
+            raise AgentUnavailable("malformed agent output")
+
+        action = str(decision.get("action", "")).lower()
+        thought = str(decision.get("thought", ""))[:300]
+        _log.info("[RAG] agent step=%d action=%s thought=%r", step, action, thought)
+        convo.append({"role": "assistant", "content": json.dumps(decision, ensure_ascii=False)})
+
+        if action == "final":
+            answer = str(decision.get("answer", "")).strip()
+            if not answer:
+                raise AgentUnavailable("empty final answer")
+            _log.info("[RAG] agent done steps=%d chunks_gathered=%d", step, len(state["chunks"]))
+            return {"answer": answer, "reference": _merge_references(state), "clarify": False, "steps": step}
+
+        if action == "clarify":
+            q = str(decision.get("question", "")).strip()
+            if not q:
+                raise AgentUnavailable("empty clarify question")
+            _log.info("[RAG] agent asking user for clarification: %r", q[:200])
+            return {"answer": q, "reference": {}, "clarify": True, "steps": step}
+
+        if action == "kb_search":
+            obs = await _kb_search(str(decision.get("query", "")).strip() or question,
+                                   kb_ids, tenant_id, rerank_id, state)
+        elif action == "compute":
+            obs = _compute(decision.get("operation"), decision.get("records"))
+        else:
+            obs = f"ERROR: unknown action '{action}'. Valid actions: kb_search, compute, clarify, final."
+
+        convo.append({"role": "user", "content": f"OBSERVATION:\n{obs[:OBS_CHAR_LIMIT]}"})
+
+    # Step budget exhausted without a final answer: one last bounded chance to conclude from
+    # what was gathered, else hand the request back to the plain RAG path.
+    convo.append({"role": "user", "content": "You have used all available steps. Give your FINAL answer now from the observations above (action \"final\"). If they are insufficient, state honestly what is missing."})
+    txt = await mdl.async_chat(_AGENT_SYSTEM_PROMPT, convo, {"temperature": 0.0})
+    txt = (txt or "").strip()
+    start, end = txt.find("{"), txt.rfind("}")
+    try:
+        decision = json.loads(txt[start:end + 1]) if start != -1 and end != -1 else {}
+    except json.JSONDecodeError:
+        decision = {}
+    answer = str(decision.get("answer", "")).strip()
+    if decision.get("action") == "final" and answer:
+        _log.info("[RAG] agent done (forced final) steps=%d", MAX_STEPS)
+        return {"answer": answer, "reference": _merge_references(state), "clarify": False, "steps": MAX_STEPS}
+    _log.warning("[RAG] agent exhausted steps without final answer — falling back to RAG")
+    raise AgentUnavailable("step budget exhausted")

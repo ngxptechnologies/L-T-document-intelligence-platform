@@ -101,6 +101,10 @@ class RichPipelineHighlightHandler(logging.Handler):
             if msg.startswith("[RAG] retrieval"):
                 self._safe(lambda: _print_rag_stage("RAG · RETRIEVAL", "blue", msg[len("[RAG] retrieval"):]))
                 return
+            if msg.startswith("[RAG] agent"):
+                # Analysis Agent step logs (api/agents/analysis_agent.py) — think/act/observe loop.
+                self._safe(lambda: _print_rag_stage("AGENT", "bright_green", msg[len("[RAG] agent"):]))
+                return
 
         if record.name == "root":
             if msg.startswith("[HISTORY STREAMLY]"):
