@@ -109,8 +109,14 @@ async def _kb_search(query: str, kb_ids: list, tenant_id: str, rerank_id: str, s
     embedding_list = list({kb.embd_id for kb in kbs})
     embd_owner = kbs[0].tenant_id
     embd_mdl = LLMBundle(embd_owner, get_model_config_from_provider_instance(embd_owner, LLMType.EMBEDDING, embedding_list[0]))
+    # Cross-encoder reranking is OFF by default for agent searches: each rerank of a 12-chunk
+    # page costs tens of seconds on a CPU-only host, and the agent may search several times per
+    # request — that alone would blow the WALL_TIMEOUT budget. The agent's searches are
+    # gathering/recall-oriented (it reads all returned excerpts itself), so hybrid vector+BM25
+    # fused ordering is sufficient. On a GPU server set AGENT_RERANK=1 to re-enable.
+    import os
     rerank_mdl = None
-    if rerank_id:
+    if rerank_id and os.getenv("AGENT_RERANK", "0") == "1":
         try:
             rerank_mdl = LLMBundle(tenant_id, get_model_config_from_provider_instance(tenant_id, LLMType.RERANK, rerank_id))
         except Exception:

@@ -523,18 +523,28 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
             vector_similarity_weight = base_vector_weight
             top_k = max(base_top_k, 60)
             page_size = 60
+            # Cross-encoder reranking is DISABLED for broad-context requests. The reranker's
+            # value is precision-ordering the top-10 for a *specific* question; a summary/"list
+            # all" request already takes a wide representative slice with threshold 0, so rerank
+            # ordering adds ~nothing — but its cost scales with chunk count, and on a CPU-only
+            # host cross-encoding 60 chunks (~16k tokens) measured ~30 MINUTES, stalling the
+            # request until the browser dropped it ("Failed to fetch") and starving the health
+            # check into flagging the container unhealthy. Normal 12-chunk questions keep
+            # reranking (seconds, and there precision genuinely matters).
+            request_rerank_id = ""
         else:
             similarity_threshold = base_similarity_threshold
             vector_similarity_weight = base_vector_weight
             top_k = base_top_k
             page_size = 12
+            request_rerank_id = rerank_id
 
         search_config = {
             "top_k": top_k,
             "page_size": page_size,
             "similarity_threshold": similarity_threshold,
             "vector_similarity_weight": vector_similarity_weight,
-            "rerank_id": rerank_id,
+            "rerank_id": request_rerank_id,
             "chat_id": llm_id or None,
             "kb_ids": kb_ids,
         }
