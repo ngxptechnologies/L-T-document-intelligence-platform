@@ -1,0 +1,12 @@
+# Keep host-side Python bytecode out of the Docker build context. Host .pyc files are compiled
+# by the machine's own interpreter (conda Python 3.12 here) and are useless/wrong inside the
+# python:3.11 image — and BuildKit can hard-fail the context transfer on them ("invalid file
+# request ... __pycache__/...pyc"), which is exactly what broke `docker compose build` after a
+# host-side py_compile created one. The container regenerates its own bytecode at runtime.
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+
+# Never ship secrets or local git state into the build context.
+**/.env
+.git

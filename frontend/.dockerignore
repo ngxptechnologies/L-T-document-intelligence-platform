@@ -1,0 +1,4 @@
+# node_modules is reinstalled from the lockfile inside the build stage (`npm ci`) — sending the
+# host's ~150MB copy into the build context is pure wasted transfer on every build.
+node_modules
+dist
