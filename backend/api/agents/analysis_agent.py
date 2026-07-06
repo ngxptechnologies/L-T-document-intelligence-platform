@@ -105,7 +105,7 @@ _AGENT_SYSTEM_PROMPT = (
     "from the SAME column. Reason it out step by step before extracting: 'this row is X; the columns are "
     "A, B, C; the value under column B for row X is N.'\n"
     "2. Corruption check: a table is UNRELIABLE for precise numbers when you see several numbers mashed "
-    'into one cell (e.g. "25.00 62.50 62.50 15.00 31.25"), headers that don\'t line up with value rows, '
+    'into one cell (e.g. "4.20 7.50 4.20 1.30"), headers that don\'t line up with value rows, '
     "or rows whose meaning you cannot reconstruct. Extract from such regions ONLY if the row↔column "
     "mapping is unambiguous; otherwise treat those values as unusable.\n"
     "3. Honest degradation: if the specific values needed are only present in corrupted regions, do NOT "
