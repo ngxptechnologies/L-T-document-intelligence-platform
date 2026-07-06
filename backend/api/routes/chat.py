@@ -128,19 +128,28 @@ _INTENT_ROUTER_PROMPT = (
     "them (true)? Set true for these patterns, whatever the topic or document:\n"
     "  - comparing/ranking values gathered from many records or different documents "
     '("which crew has the highest productivity across all reports")\n'
+    "  - SUPERLATIVES over table/record values — highest, lowest, biggest, smallest, top-N — because "
+    "all candidate rows must be gathered and actually compared before answering "
+    '("which activity has the highest rate, and what is its value?")\n'
+    "  - AGGREGATES computed from values in the documents — average, sum, total, count, difference "
+    '("what is the average of the X values across the 4-inch and 6-inch variants?")\n'
     "  - comparing two or more SPECIFIC named values and computing their difference, ratio, or total "
     '("which is higher, X or Y, and by how much?", "what is the difference between A and B?")\n'
-    "  - cross-checking one document's figures or statements against another document's "
-    '("does the budget in the spreadsheet match the plan?")\n'
+    "  - cross-checking or AGREEMENT-checking between documents — do two documents match, agree, or "
+    'contradict each other on some point ("does the budget in the spreadsheet match the plan?", '
+    '"compare how the two documents describe X — do they agree?")\n'
     "  - performing arithmetic on extracted values and then using the result "
     '("calculate the footing area for these loads and total them")\n'
     "Set false for anything answerable by retrieving and reading passages — including summaries and "
     "simple lookups, even broad ones.\n"
-    'Examples: "which is higher: the LV norm or the HV norm, and by how much?" → true (two values must '
-    'be extracted from the same table column, then subtracted). "does document A\'s curing time match '
-    'document B\'s?" → true (two extractions, then comparison). "what are the objectives of X?" → false '
-    '(read one passage). "summarize all documents" → false (broad reading, no computation). "what does '
-    'the manual say about mortar?" → false (single lookup).\n'
+    'Examples: "which is higher: the LV norm or the HV norm, and by how much?" → true (two values '
+    'extracted from the same table column, then subtracted). "which item has the highest norm rate '
+    '(Qty/Hr)?" → true (superlative: gather all rows, then compare). "what is the average of the '
+    'hydro values across both sizes?" → true (aggregate: extract values, then compute). "do the two '
+    "documents agree on the curing duration?\" → true (two extractions, then comparison). "
+    '"what are the objectives of X?" → false (read one passage). "summarize all documents" → false '
+    '(broad reading, no computation). "what does the manual say about mortar?" → false (single '
+    'lookup). "list the safety rules from the manual" → false (reading and listing, no computation).\n'
     "When uncertain, set false: the standard pipeline is faster and preferred.\n\n"
     'Output format: {"is_greeting": true|false, "reply": "<only when is_greeting is true, else empty string>", '
     '"retrieval_query": "<the query to search with, empty when is_greeting or wants_file_list is true>", '
