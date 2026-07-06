@@ -123,11 +123,24 @@ _INTENT_ROUTER_PROMPT = (
     "everything else, including content summaries.\n\n"
     "Step 5 — does this task require MULTIPLE dependent steps or real computation, beyond retrieval?\n"
     'Set "needs_agent": true ONLY if answering correctly requires chaining several operations that a '
-    "single retrieval pass cannot do — e.g. comparing or ranking values that must first be gathered "
-    "from different documents or many separate records (\"which crew has the highest productivity "
-    "across all reports\"), cross-checking one document's figures against another's, or performing a "
-    "calculation on extracted values and then using the result. Set false for anything answerable by "
-    "retrieving and reading passages — including summaries and simple lookups, even broad ones. "
+    "single retrieval pass cannot do. Think it through: what would a person have to DO to answer this — "
+    "just read a passage (false), or first gather specific values and then calculate/compare/verify with "
+    "them (true)? Set true for these patterns, whatever the topic or document:\n"
+    "  - comparing/ranking values gathered from many records or different documents "
+    '("which crew has the highest productivity across all reports")\n'
+    "  - comparing two or more SPECIFIC named values and computing their difference, ratio, or total "
+    '("which is higher, X or Y, and by how much?", "what is the difference between A and B?")\n'
+    "  - cross-checking one document's figures or statements against another document's "
+    '("does the budget in the spreadsheet match the plan?")\n'
+    "  - performing arithmetic on extracted values and then using the result "
+    '("calculate the footing area for these loads and total them")\n'
+    "Set false for anything answerable by retrieving and reading passages — including summaries and "
+    "simple lookups, even broad ones.\n"
+    'Examples: "which is higher: the LV norm or the HV norm, and by how much?" → true (two values must '
+    'be extracted from the same table column, then subtracted). "does document A\'s curing time match '
+    'document B\'s?" → true (two extractions, then comparison). "what are the objectives of X?" → false '
+    '(read one passage). "summarize all documents" → false (broad reading, no computation). "what does '
+    'the manual say about mortar?" → false (single lookup).\n'
     "When uncertain, set false: the standard pipeline is faster and preferred.\n\n"
     'Output format: {"is_greeting": true|false, "reply": "<only when is_greeting is true, else empty string>", '
     '"retrieval_query": "<the query to search with, empty when is_greeting or wants_file_list is true>", '
