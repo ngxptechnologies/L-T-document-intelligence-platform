@@ -41,6 +41,24 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     # runs. Force-reinstalling the real litellm last guarantees its files always win.
     uv pip install --system --reinstall --no-deps litellm==1.82.5
 
+# onnxruntime-gpu (the deepdoc OCR / layout / table-structure vision models — the heaviest part of
+# PDF parsing) needs CUDA 12 runtime + cuDNN 9 libraries. But torch ships CUDA 13
+# (libcublasLt.so.13 only), so onnxruntime's CUDA provider fails to load at runtime
+# ("libcublasLt.so.12: cannot open shared object file") and OCR silently falls back to CPU — the
+# main cause of slow document uploads. These cu12 wheels provide the .so.12 sonames onnxruntime
+# needs; they coexist with torch's .so.13 (distinct sonames — verified torch + FlagEmbedding GPU
+# still work). LD_LIBRARY_PATH below makes them discoverable.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system \
+        nvidia-cublas-cu12 nvidia-cuda-runtime-cu12 nvidia-cuda-nvrtc-cu12 \
+        nvidia-cufft-cu12 nvidia-curand-cu12 nvidia-cusparse-cu12 nvidia-cudnn-cu12 && \
+    # requirements.txt pulls in BOTH onnxruntime (CPU) and onnxruntime-gpu. They share the same
+    # `onnxruntime` module, and the CPU build non-deterministically shadows the GPU build — leaving
+    # only CPU/Azure providers, so deepdoc OCR falls back to CPU (slow). Remove the CPU package and
+    # reinstall onnxruntime-gpu so CUDAExecutionProvider is reliably present.
+    pip uninstall -y onnxruntime onnxruntime-gpu && \
+    uv pip install --system onnxruntime-gpu==1.23.2
+
 # rag_tokenizer.py (used for every document, not just one file type) calls nltk's word_tokenize/
 # lemmatizer at chunking time — without these downloaded ahead of time, every upload failed with
 # "Resource punkt_tab not found" the first time chunking ran inside the container. This mirrors
@@ -53,6 +71,9 @@ COPY backend/ ./backend/
 
 # Set PYTHONPATH so all RAGFlow internals resolve
 ENV PYTHONPATH=/app/backend
+# Make the CUDA 12 libs (installed above) discoverable by onnxruntime's CUDA execution provider so
+# deepdoc OCR/layout/table recognition runs on the GPU instead of falling back to CPU.
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/usr/local/lib/python3.11/site-packages/nvidia/cudnn/lib:/usr/local/lib/python3.11/site-packages/nvidia/cufft/lib:/usr/local/lib/python3.11/site-packages/nvidia/curand/lib:/usr/local/lib/python3.11/site-packages/nvidia/cusparse/lib:/usr/local/lib/python3.11/site-packages/nvidia/cuda_nvrtc/lib
 # Silences the harmless "You're using a XLMRobertaTokenizerFast tokenizer..." advisory notice
 # from the reranker's tokenizer — informational only (not an error), started appearing now that
 # reranking actually runs (it was previously disabled due to the missing torch/FlagEmbedding

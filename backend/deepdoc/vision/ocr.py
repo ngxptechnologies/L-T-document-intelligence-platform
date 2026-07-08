@@ -123,14 +123,21 @@ def load_model(model_dir, nm, device_id: int | None = None):
             run_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", f"gpu:{provider_device_id}")
             logging.info(
                 f"load_model {model_file_path} enabled GPU memory arena shrinkage on device {provider_device_id}")
-        logging.info(f"load_model {model_file_path} uses GPU (device {provider_device_id}, gpu_mem_limit={cuda_provider_options['gpu_mem_limit']}, arena_strategy={arena_strategy})")
+        # Report the ACTUAL active provider, not just that GPU was requested. onnxruntime silently
+        # falls back to CPU when the CUDA provider can't load (e.g. missing CUDA libs), so the old
+        # "uses GPU" log was misleading. get_providers() is the source of truth.
+        active_providers = sess.get_providers()
+        if "CUDAExecutionProvider" in active_providers:
+            logging.info(f"[DEVICE] deepdoc OCR model '{nm}' -> GPU ✓ (CUDAExecutionProvider active, device {provider_device_id})")
+        else:
+            logging.warning(f"[DEVICE] deepdoc OCR model '{nm}' -> CPU ✗ (CUDA requested but NOT active — check CUDA libs). active={active_providers}")
     else:
         sess = ort.InferenceSession(
             model_file_path,
             options=options,
             providers=['CPUExecutionProvider'])
         run_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu")
-        logging.info(f"load_model {model_file_path} uses CPU")
+        logging.info(f"[DEVICE] deepdoc OCR model '{nm}' -> CPU (torch.cuda not available)")
     loaded_model = (sess, run_options)
     loaded_models[model_cached_tag] = loaded_model
     return loaded_model

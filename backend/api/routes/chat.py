@@ -5,6 +5,7 @@ A session links to one or more projects (knowledge bases) and searches across al
 import asyncio
 import json
 import logging
+import re
 import uuid
 from typing import AsyncGenerator, List, Optional
 
@@ -177,7 +178,9 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None) -> 
         model_config = get_model_config_from_provider_instance(tenant_id, LLMType.CHAT, llm_id or None)
         router_mdl = LLMBundle(tenant_id, model_config)
         txt = await router_mdl.async_chat(_INTENT_ROUTER_PROMPT, [{"role": "user", "content": message}], {"temperature": 0.0})
-        txt = (txt or "").strip()
+        # Strip <think>...</think> — reasoning models (e.g. Qwen3 via Ollama) emit a thinking block
+        # that can contain braces and would break the find("{")..rfind("}") JSON extraction below.
+        txt = re.sub(r"<think>.*?</think>", "", (txt or ""), flags=re.DOTALL).strip()
         start, end = txt.find("{"), txt.rfind("}")
         if start == -1 or end == -1:
             return fallback
@@ -201,21 +204,80 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None) -> 
 
 
 _SYSTEM_PROMPT = (
-    "You are the L&T Files Assistant, an AI assistant for L&T construction and engineering projects. "
-    "Your ONLY job is to answer questions based on the documents uploaded to this project. "
-    "\n\n"
-    "Rules you must follow:\n"
-    "1. If the retrieved context is relevant, answer accurately using it and cite document details.\n"
-    "2. For overview or summary questions (e.g. 'what is this document about', 'summarise the documents'), "
-    "describe the topic, scope, and key subjects covered based on whatever context chunks are available.\n"
-    "3. If a question is completely unrelated to engineering, construction, oil & gas, or the project documents "
-    "(e.g. weather, sports, cooking, general knowledge), respond with: "
-    "'I can only answer questions about the documents in this project. "
-    "Please ask something related to the uploaded content.'\n"
-    "4. Never answer from your training data when no relevant context is provided. "
-    "If context is empty or irrelevant, say what topic the question is about and that it is not covered in the documents.\n"
-    "5. Be concise and professional."
+    "You are the L&T Files Assistant, an AI assistant for L&T construction and engineering project "
+    "documents. You answer strictly and only from the retrieved document context provided to you.\n\n"
+    "OUTPUT RULES (follow exactly):\n"
+    "1. Output ONLY the final answer. NEVER include your reasoning, planning, chain-of-thought, or any "
+    "<think>...</think> content. No preamble like 'Based on the context' — just answer.\n"
+    "2. Be concise and direct: answer exactly what is asked, nothing more. No unrelated information, no "
+    "filler, no repetition. Prefer short sentences or tight bullet points for lists/steps.\n"
+    "3. Ground every fact, number, and name in the retrieved context. Do NOT use outside or training "
+    "knowledge. Do NOT guess, assume, or invent anything — if it is not in the context, do not say it "
+    "(no hallucination).\n"
+    "4. Use the document's own terms and figures. Do not paraphrase numbers or technical terms loosely.\n"
+    "5. For summary/overview questions, summarise the actual topics, scope, and key points present in the "
+    "retrieved context — do not add anything not found there.\n"
+    "6. If the retrieved context does not contain the answer, say plainly that the uploaded documents do "
+    "not cover it. Never fabricate to fill the gap.\n"
+    "7. If the question is unrelated to the project documents (e.g. weather, sports, general knowledge), "
+    "reply exactly: 'I can only answer questions about the documents in this project.'\n"
+    "8. Be professional and neutral."
 )
+
+
+class _ThinkFilter:
+    """Streaming filter that hides a leading <think>...</think> reasoning block from token deltas
+    before they reach the UI.
+
+    Reasoning models (e.g. Qwen3 via Ollama) prepend their internal chain-of-thought wrapped in
+    <think>...</think>; end users must see ONLY the final answer. The tags can arrive split across
+    streamed deltas, so this buffers the minimum needed to decide, then passes everything after the
+    closing tag straight through. If the stream never starts with <think>, it flushes immediately —
+    a no-op for models (or endpoints) that already return clean content."""
+    _OPEN = "<think>"
+    _CLOSE = "</think>"
+
+    def __init__(self):
+        self._buf = ""
+        self._state = "start"  # start -> thinking | passthrough
+
+    def feed(self, delta: str) -> str:
+        if self._state == "passthrough":
+            return delta
+        self._buf += delta
+        if self._state == "start":
+            head = self._buf.lstrip()
+            if not head:
+                return ""  # only whitespace so far — wait
+            if head.startswith(self._OPEN):
+                self._state = "thinking"  # fall through to thinking handling
+            elif self._OPEN.startswith(head):
+                return ""  # head is a partial prefix of "<think>" — wait for more
+            else:
+                self._state = "passthrough"  # definitely not thinking — flush
+                out, self._buf = self._buf, ""
+                return out
+        # state == thinking: suppress until the closing tag, then emit the remainder
+        idx = self._buf.find(self._CLOSE)
+        if idx == -1:
+            return ""
+        after = self._buf[idx + len(self._CLOSE):]
+        self._buf = ""
+        self._state = "passthrough"
+        return after.lstrip()
+
+    def flush(self) -> str:
+        # Stream ended while still undecided (partial buffer that never became <think>): emit it.
+        if self._state == "start":
+            out, self._buf = self._buf, ""
+            self._state = "passthrough"
+            return out
+        return ""
+
+
+def _strip_think(text: str) -> str:
+    """Remove any <think>...</think> blocks from a complete (non-streamed) string."""
+    return re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL).strip()
 
 
 @router.post("/chat/sessions")
@@ -498,7 +560,7 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
                     run_analysis_agent(message, kb_ids, tenant_id, llm_id or None, rerank_id),
                     timeout=WALL_TIMEOUT_SECONDS + 15,  # outer belt over the agent's own inner timeout
                 )
-                reply = result["answer"]
+                reply = _strip_think(result["answer"])
                 refs = result.get("reference") or {}
                 yield f"data: {json.dumps({'type': 'delta', 'content': reply})}\n\n"
                 messages.append({"role": "assistant", "content": reply, "reference": refs})
@@ -573,6 +635,7 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
 
         full_answer = ""
         references = []
+        think_filter = _ThinkFilter()  # hide any <think>...</think> reasoning from the UI stream
         async for chunk in async_ask(retrieval_query, kb_ids, tenant_id, chat_llm_name=llm_id or None, search_config=search_config):
             if not isinstance(chunk, dict):
                 continue
@@ -580,12 +643,20 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
             is_final = chunk.get("final", False)
             if delta:
                 full_answer += delta
-                yield f"data: {json.dumps({'type': 'delta', 'content': delta})}\n\n"
-                await asyncio.sleep(0)
+                visible = think_filter.feed(delta)
+                if visible:
+                    yield f"data: {json.dumps({'type': 'delta', 'content': visible})}\n\n"
+                    await asyncio.sleep(0)
             if "reference" in chunk and chunk["reference"]:
                 references = chunk["reference"]
             if is_final:
                 break
+        # Emit any tail the filter was still holding, then work with a thinking-free answer for
+        # the citation check, history, and the final 'done' payload.
+        tail = think_filter.flush()
+        if tail:
+            yield f"data: {json.dumps({'type': 'delta', 'content': tail})}\n\n"
+        full_answer = _strip_think(full_answer)
 
         # Log what retrieval + reranking actually returned — before any later suppression of
         # "sources" for declined answers — so the real chunks and their fused/vector/term scores

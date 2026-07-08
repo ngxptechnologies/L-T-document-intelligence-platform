@@ -1255,9 +1255,13 @@ class LocalHuggingFaceEmbed(Base):
             # Try FlagEmbedding first (purpose-built for BGE, supports dense+sparse+colbert)
             try:
                 from FlagEmbedding import BGEM3FlagModel
-                model = BGEM3FlagModel(model_name, use_fp16=False)
+                # use_fp16 only when a CUDA GPU is present — 2x faster + half the VRAM on GPU,
+                # while staying fp32 (correct) on CPU. FlagEmbedding auto-places the model on CUDA.
+                import torch as _torch
+                model = BGEM3FlagModel(model_name, use_fp16=_torch.cuda.is_available())
                 self.__class__._model_cache[model_name] = ("flag", model)
-                logging.info(f"LocalHuggingFaceEmbed: loaded '{model_name}' via FlagEmbedding")
+                _dev = "GPU ✓ (cuda)" if _torch.cuda.is_available() else "CPU"
+                logging.info(f"[DEVICE] embedding '{model_name}' -> {_dev} via FlagEmbedding (fp16={_torch.cuda.is_available()})")
             except Exception as e1:
                 logging.warning(f"LocalHuggingFaceEmbed: FlagEmbedding failed ({e1}), trying sentence-transformers...")
                 try:

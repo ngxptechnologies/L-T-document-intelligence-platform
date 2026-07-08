@@ -53,15 +53,22 @@ def get_database():
 
 
 def init_database():
-    """Initialize DB connection and create tables."""
+    """Initialize DB connection and create tables.
+
+    All Peewee models bind to db_models.DB at import time — RAGFlow's concrete pooled
+    connection (MySQL/PostgreSQL/OceanBase) built from service_conf.yaml. We therefore create
+    the tables on THAT connection using RAGFlow's own model enumerator (init_database_tables),
+    which discovers every DataBaseModel subclass and creates any missing table.
+
+    The previous implementation called db_models.DB.initialize(get_database()) followed by
+    create_tables(db_models.ALL_MODELS) — but this db_models.py exposes neither a DatabaseProxy
+    (so .initialize() raised AttributeError) nor an ALL_MODELS list. Those were leftovers from
+    an older custom db_models module; the crash meant NO tables were ever created, so every
+    DB-backed endpoint (e.g. /projects) returned 500.
+    """
     from api.db import db_models
 
-    db = get_database()
-    db_models.DB.initialize(db)
-
-    # Create all tables if they don't exist
-    with db_models.DB:
-        db_models.DB.create_tables(db_models.ALL_MODELS, safe=True)
+    db_models.init_database_tables()
 
     logger.info("Database tables ready")
 

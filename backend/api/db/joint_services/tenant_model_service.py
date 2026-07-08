@@ -179,8 +179,40 @@ def split_model_name(model_name: str):
 
 
 def get_model_config_from_provider_instance(tenant_id, model_type: str|enum.Enum, model_name: str):
-    pure_model_name, instance_name, provider_name = split_model_name(model_name)
     model_type_val = model_type if isinstance(model_type, str) else model_type.value
+
+    # ── L&T: make backend/.env LLM_PROVIDER the single source of truth for the CHAT model ──────
+    # The chat router (_classify_intent), the analysis agent, and the standard-RAG path all resolve
+    # the chat model through this function with model_name=None/"" (tenant.llm_id and dialog.llm_id
+    # are intentionally left empty). RAGFlow's registry path would then raise "No default chat
+    # model is set", which is why chat silently fell back / broke. Here we honour LLM_PROVIDER
+    # directly — local→Ollama, openai/groq/gemini→their factory — driven ENTIRELY by .env, mirroring
+    # the LocalHF short-circuit below that's already used for on-device embedding/reranking.
+    # Only applies when no explicit per-dialog registry model was requested (no "@" in model_name);
+    # an explicit "model@instance@factory" still resolves through the normal path below.
+    if model_type_val == LLMType.CHAT.value and (not model_name or "@" not in str(model_name)):
+        from api.core.config import settings as app_settings
+        _factory = {"local": "Ollama", "openai": "OpenAI", "groq": "Groq", "gemini": "Gemini"}.get(app_settings.LLM_PROVIDER)
+        if _factory:
+            # Ollama runs natively on :11434 (no /v1 suffix). Cloud factories use their own default
+            # base_url, so we leave api_base empty and let RAGFlow's chat class fill it in.
+            is_local = app_settings.LLM_PROVIDER == "local"
+            # One-time [DEVICE] log so it's clear where the chat LLM runs (Ollama = GPU on host).
+            if not getattr(get_model_config_from_provider_instance, "_llm_dev_logged", False):
+                _where = f"Ollama @ {app_settings.OLLAMA_BASE_URL} (GPU on host)" if is_local else f"{_factory} cloud API"
+                logger.info(f"[DEVICE] LLM (chat/router/agent) '{app_settings.active_llm_model}' -> {_where}")
+                get_model_config_from_provider_instance._llm_dev_logged = True
+            return {
+                "llm_factory": _factory,
+                "api_key": "" if is_local else app_settings.active_llm_api_key,
+                "llm_name": app_settings.active_llm_model,
+                "api_base": app_settings.OLLAMA_BASE_URL if is_local else "",
+                "model_type": LLMType.CHAT.value,
+                "is_tools": False,
+                "max_tokens": 8192,
+            }
+
+    pure_model_name, instance_name, provider_name = split_model_name(model_name)
 
     # LocalHF runs entirely on-device (both embedding and reranker) — no DB provider needed.
     # Handles: BAAI/bge-m3@default@LocalHF (embedding), BAAI/bge-reranker-v2-m3@default@LocalHF (rerank),

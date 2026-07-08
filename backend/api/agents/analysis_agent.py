@@ -28,6 +28,7 @@ testable, and independent of vendored orchestration state.
 import asyncio
 import json
 import logging
+import re
 import time
 
 _log = logging.getLogger("lt_rag_pipeline")
@@ -347,7 +348,9 @@ async def run_analysis_agent(question: str, kb_ids: list, tenant_id: str,
             raise AgentUnavailable("wall timeout")
 
         txt = await mdl.async_chat(_AGENT_SYSTEM_PROMPT, convo, {"temperature": 0.0})
-        txt = (txt or "").strip()
+        # Strip <think>...</think> — reasoning models (e.g. Qwen3 via Ollama) emit a thinking block
+        # that can contain braces and would break the find("{")..rfind("}") JSON extraction below.
+        txt = re.sub(r"<think>.*?</think>", "", (txt or ""), flags=re.DOTALL).strip()
         start, end = txt.find("{"), txt.rfind("}")
         try:
             decision = json.loads(txt[start:end + 1]) if start != -1 and end != -1 else None
@@ -395,7 +398,7 @@ async def run_analysis_agent(question: str, kb_ids: list, tenant_id: str,
     # what was gathered, else hand the request back to the plain RAG path.
     convo.append({"role": "user", "content": "You have used all available steps. Give your FINAL answer now from the observations above (action \"final\"). If they are insufficient, state honestly what is missing."})
     txt = await mdl.async_chat(_AGENT_SYSTEM_PROMPT, convo, {"temperature": 0.0})
-    txt = (txt or "").strip()
+    txt = re.sub(r"<think>.*?</think>", "", (txt or ""), flags=re.DOTALL).strip()
     start, end = txt.find("{"), txt.rfind("}")
     try:
         decision = json.loads(txt[start:end + 1]) if start != -1 and end != -1 else {}

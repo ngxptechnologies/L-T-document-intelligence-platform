@@ -106,9 +106,13 @@ class LocalHuggingFaceReranker(Base):
             # Try FlagEmbedding first (purpose-built for BGE rerankers)
             try:
                 from FlagEmbedding import FlagReranker
-                reranker = FlagReranker(model_name, use_fp16=False)
+                # use_fp16 only when a CUDA GPU is present — 2x faster + half the VRAM on GPU,
+                # while staying fp32 (correct) on CPU. FlagReranker auto-places the model on CUDA.
+                import torch as _torch
+                reranker = FlagReranker(model_name, use_fp16=_torch.cuda.is_available())
                 self.__class__._model_cache[model_name] = ("flag", reranker)
-                logging.info(f"LocalHuggingFaceReranker: loaded '{model_name}' via FlagEmbedding")
+                _dev = "GPU ✓ (cuda)" if _torch.cuda.is_available() else "CPU"
+                logging.info(f"[DEVICE] reranker '{model_name}' -> {_dev} via FlagEmbedding (fp16={_torch.cuda.is_available()})")
             except Exception as e1:
                 logging.warning(f"LocalHuggingFaceReranker: FlagEmbedding failed ({e1}), trying transformers...")
                 # Fall back to raw transformers

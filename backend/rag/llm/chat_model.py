@@ -225,15 +225,27 @@ class Base(ABC):
             if not resp.choices[0].delta.content:
                 resp.choices[0].delta.content = ""
             _reasoning = getattr(resp.choices[0].delta, "reasoning_content", None) or getattr(resp.choices[0].delta, "reasoning", None)
-            if kwargs.get("with_reasoning", True) and _reasoning:
+            # Default with_reasoning to False: the model's `content` stream is already the clean
+            # final answer (Ollama/Qwen3 put chain-of-thought in the separate `reasoning` field).
+            # Emitting the reasoning here is what leaked "Here's a thinking process..." into the UI.
+            # A user-facing chatbot must show only the answer, so we skip reasoning by default.
+            if kwargs.get("with_reasoning", False) and _reasoning:
+                # Emit ONE well-formed <think>...</think> block: open on the first reasoning delta,
+                # accumulate the reasoning text, and close it exactly once when content begins
+                # (below). The previous code appended "</think>" to EVERY reasoning delta, producing
+                # malformed "<think>r1</think>r2</think>..." which defeats any downstream stripping
+                # of the reasoning trace.
                 ans = ""
                 if not reasoning_start:
                     reasoning_start = True
                     ans = "<think>"
-                ans += _reasoning + "</think>"
+                ans += _reasoning
             else:
-                reasoning_start = False
                 ans = resp.choices[0].delta.content
+                if reasoning_start:
+                    # Reasoning just ended and real content is starting — close the block once.
+                    reasoning_start = False
+                    ans = "</think>" + (ans or "")
             tol = total_token_count_from_response(resp)
             if not tol:
                 tol = num_tokens_from_string(resp.choices[0].delta.content)
@@ -1988,6 +2000,19 @@ class LiteLLMBase(ABC):
             "num_retries": self.max_retries,
             **kwargs,
         }
+        # Disable Ollama "thinking" for reasoning models (e.g. Qwen3): the chain-of-thought must
+        # never surface in a user-facing answer. litellm forwards `think` to Ollama and disables
+        # reasoning entirely (verified: reasoning length drops to 0, content stays clean). Safe for
+        # other providers because litellm.acompletion is called with drop_params=True.
+        if self.provider == SupportedLiteLLMProvider.Ollama:
+            completion_args["think"] = False
+            # Keep the model resident on the GPU for OLLAMA_KEEP_ALIVE (from backend/.env) after
+            # each request, overriding Ollama's 5-minute default so chats don't cold-start. Accepts
+            # a duration string ("1h", "30m"), seconds ("3600"), or "-1" (never unload). Only set
+            # when the env var is present, and only for Ollama — no effect on any other provider.
+            _keep_alive = os.environ.get("OLLAMA_KEEP_ALIVE")
+            if _keep_alive:
+                completion_args["keep_alive"] = int(_keep_alive) if _keep_alive.lstrip("-").isdigit() else _keep_alive
         if stream:
             completion_args.update(
                 {

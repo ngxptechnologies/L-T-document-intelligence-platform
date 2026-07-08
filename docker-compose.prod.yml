@@ -141,13 +141,30 @@ services:
       # caused severe CPU oversubscription, slowing down every endpoint (not just doc-heavy ones)
       # after torch/transformers/FlagEmbedding were added. Capping thread counts here prevents
       # any single process from monopolizing all cores.
-      - OMP_NUM_THREADS=2
-      - MKL_NUM_THREADS=2
+      # Fixed: was empty ("OMP_NUM_THREADS="), which libgomp rejects ("Invalid value for
+      # environment variable OMP_NUM_THREADS") on every torch import. 4 is plenty now that
+      # embedding/reranking run on the GPU rather than the CPU.
+      - OMP_NUM_THREADS=4
+      - MKL_NUM_THREADS=4
       - TOKENIZERS_PARALLELISM=false
+      # Ollama runs on the Windows host; the container reaches it via host.docker.internal
+      # (mapped by extra_hosts below). Overrides backend/.env's localhost value for Docker.
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
     # Reduced from 2 workers to 1 — 2 workers meant the embedding/rerank models were loaded into
     # memory twice and both processes competed for CPU during every inference call. FastAPI's own
     # async handling covers request concurrency without needing a second full worker process here.
     command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    # Grant the NVIDIA GPU so FlagEmbedding (embedding + reranker) runs on CUDA.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    # Lets the container resolve host.docker.internal to the Windows host (for host-run Ollama).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - lt_app_data:/app/data
       - lt_model_cache:/app/backend/rag/res/deepdoc
@@ -177,7 +194,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.lt
-    container_name: lt_task_executor
+    # No fixed container_name — this service runs multiple replicas (see deploy.replicas below),
+    # which each need a unique container name (Compose auto-names them task_executor-1/2/3).
     env_file:
       - backend/.env
     environment:
@@ -186,11 +204,38 @@ services:
       - ES_HOST=http://elasticsearch:9200
       - REDIS_URL=redis://:infini_rag_flow@redis:6379/0
       - PYTHONPATH=/app/backend
-      # Same CPU-oversubscription rationale as the backend service above.
-      - OMP_NUM_THREADS=2
-      - MKL_NUM_THREADS=2
+      # Parsing (layout/table/sklearn) is CPU-bound. ~6 threads per replica lets the 3 parallel
+      # replicas below spread across the 24 cores (3 x 6 = 18) without heavy oversubscription,
+      # leaving cores for the API, Elasticsearch, and the OS.
+      - OMP_NUM_THREADS=6
+      - MKL_NUM_THREADS=6
       - TOKENIZERS_PARALLELISM=false
-    command: ["python", "-m", "rag.svr.task_executor"]
+      # Ollama runs on the Windows host; reach it via host.docker.internal (extra_hosts below).
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      # Allow this process to also pipeline a couple of tasks around the single heavy parse
+      # (fetch/embed/index while parsing) — the chunk-builder itself stays serialized per process
+      # (safe), and real parse parallelism comes from running multiple replicas below.
+      - MAX_CONCURRENT_TASKS=4
+    # Unique consumer index per replica ($$ escapes Compose so the container's shell expands
+    # $(hostname) at runtime → a distinct name per replica). All replicas share ONE Redis consumer
+    # group, so each pulls DIFFERENT parse tasks — no duplication, no double-processing.
+    command: ["sh", "-c", "python -m rag.svr.task_executor -i $$(hostname)"]
+    # Run MULTIPLE parser processes so several document page-batches parse IN PARALLEL. This is the
+    # biggest throughput win: RAGFlow serializes the heavy chunk-builder to 1 per process
+    # (MAX_CONCURRENT_CHUNK_BUILDERS=1), so parallelism must come from more processes. 3 replicas
+    # ≈ 3x parsing throughput. Each loads its own GPU models (~4.5GB); with Ollama (~20GB) also
+    # resident this stays within the 48GB VRAM budget. Lower to 2 if VRAM gets tight, raise to 4
+    # if you're not running large chats at the same time.
+    deploy:
+      replicas: 3
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     # Overrides Dockerfile.lt's inherited HEALTHCHECK, which curls the uvicorn HTTP endpoint —
     # task_executor is a background worker with no HTTP server, so that check can never pass and
     # always shows "unhealthy" even when the worker is running correctly (see logs).
