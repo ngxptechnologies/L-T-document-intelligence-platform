@@ -69,6 +69,16 @@ RUN python -c "import nltk; nltk.download('punkt'); nltk.download('punkt_tab'); 
 # Copy backend source
 COPY backend/ ./backend/
 
+# huqie.txt is RAGFlow's tokenizer dictionary (~12MB) used by rag_tokenizer for BM25 tokenization
+# and term-frequency weighting. It is gitignored (see .gitignore), so a fresh clone won't have it
+# and the COPY above won't include it — which caused "[HUQIE] huqie.txt not found" + "Load term.freq
+# FAIL" and degraded keyword search. Fetch it here if it's missing. This is a no-op when the file is
+# already present in the build context (i.e. it was downloaded into backend/rag/res/ before build),
+# so it never re-downloads unnecessarily and keeps fresh builds reproducible.
+RUN test -f /app/backend/rag/res/huqie.txt || \
+    curl -sSL -o /app/backend/rag/res/huqie.txt \
+    https://huggingface.co/InfiniFlow/huqie/resolve/main/huqie.txt
+
 # Set PYTHONPATH so all RAGFlow internals resolve
 ENV PYTHONPATH=/app/backend
 # Make the CUDA 12 libs (installed above) discoverable by onnxruntime's CUDA execution provider so

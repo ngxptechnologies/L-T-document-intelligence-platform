@@ -8,6 +8,10 @@ backend/   ← FastAPI + RAGFlow pipeline (Python)
 frontend/  ← React + Vite + TypeScript + Tailwind
 ```
 
+**Runs 100% locally at $0 cost, GPU-accelerated:** the LLM (Ollama, e.g. `qwen3.6:35b-a3b`),
+embeddings (`BAAI/bge-m3`), reranker (`BAAI/bge-reranker-v2-m3`), and deepdoc OCR/layout/table
+recognition all run on an NVIDIA GPU. No external API calls are required.
+
 ---
 
 ## Screenshots
@@ -24,6 +28,35 @@ frontend/  ← React + Vite + TypeScript + Tailwind
 ---
 
 ## Quick Start
+
+### Recommended: full stack in one command (GPU-accelerated)
+
+Runs everything — Elasticsearch, Redis, MySQL, MinIO, the backend API, 3 parallel document-parsing
+workers, and the frontend — in Docker, with the GPU wired into the backend and workers.
+
+**Prerequisites**
+- Docker Desktop with the **NVIDIA GPU** enabled (WSL2 backend). Verify: `docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi`
+- **[Ollama](https://ollama.com) running on the host** (it auto-starts in the background) with the model pulled:
+  ```bash
+  ollama pull qwen3.6:35b-a3b
+  # optional: keep the model warm so chats don't cold-start
+  setx OLLAMA_KEEP_ALIVE 1h    # Windows (restart Ollama after)
+  ```
+- `backend/.env` present (copy from `backend/.env.example`); set `LLM_PROVIDER=local` and `OLLAMA_MODEL=qwen3.6:35b-a3b`.
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build   # first run / after code changes
+docker compose -f docker-compose.prod.yml up -d           # subsequent restarts (no rebuild)
+```
+Then open **http://localhost** (frontend). The containers reach host-run Ollama via
+`host.docker.internal:11434`. To stop (data persists in named volumes): `docker compose -f docker-compose.prod.yml down`.
+
+> Ollama runs **natively on the host, not in Docker** — this gives it direct, reliable GPU access.
+> The Docker containers only make HTTP calls to it. See [GPU Acceleration](#gpu-acceleration) below.
+
+---
+
+## Manual (local dev, without the prod compose)
 
 ### 1. Start Infrastructure (Docker)
 
@@ -95,12 +128,16 @@ npm run dev
 ### LLM Provider
 Set the `LLM_PROVIDER` in `backend/.env`:
 
-| Value    | Model                        | Required env var         |
-|----------|------------------------------|--------------------------|
-| `local`  | Ollama (llama3.2 default)    | Ollama running locally   |
-| `openai` | GPT-4o-mini (configurable)   | `OPENAI_API_KEY`         |
-| `groq`   | llama-3.1-70b (configurable) | `GROQ_API_KEY`           |
-| `gemini` | Gemini 1.5 Flash             | `GEMINI_API_KEY`         |
+| Value    | Model                                   | Required env var / prereq          |
+|----------|-----------------------------------------|------------------------------------|
+| `local`  | **Ollama on GPU** (e.g. `qwen3.6:35b-a3b`, set via `OLLAMA_MODEL`) | Ollama running on host; **free, no API cost** |
+| `openai` | GPT-4o-mini (configurable)              | `OPENAI_API_KEY`                   |
+| `groq`   | llama-3.3-70b (configurable)            | `GROQ_API_KEY`                     |
+| `gemini` | Gemini 1.5 Flash                        | `GEMINI_API_KEY`                   |
+
+`LLM_PROVIDER` is the single source of truth for the chat model — the intent router, the analysis
+agent, and the standard RAG path all use it. For `local`, the chat model resolves to
+`OLLAMA_MODEL` served by Ollama at `OLLAMA_BASE_URL`.
 
 ### Database
 Set the `DB_TYPE` in `backend/.env`:
@@ -108,8 +145,28 @@ Set the `DB_TYPE` in `backend/.env`:
 | Value        | Use case              |
 |--------------|-----------------------|
 | `sqlite`     | Development (default) |
-| `mysql`      | Production            |
+| `mysql`      | Production (used by the prod compose) |
 | `postgresql` | Production            |
+
+---
+
+## GPU Acceleration
+
+Every model runs on the NVIDIA GPU (verified on an RTX 6000 Ada, 48 GB VRAM):
+
+| Component | Runs on | How |
+|-----------|---------|-----|
+| **LLM** (chat / router / agent) | GPU via **Ollama** (native host process) | `LLM_PROVIDER=local`, containers reach it at `host.docker.internal:11434` |
+| **Embedding** (`bge-m3`) | GPU (in-process, fp16) | FlagEmbedding auto-detects CUDA |
+| **Reranker** (`bge-reranker-v2-m3`) | GPU (in-process, fp16) | `RERANK_PROVIDER=bge`, `AGENT_RERANK=1` |
+| **deepdoc** OCR / layout / table | GPU (onnxruntime CUDA) | CUDA-12 libs bundled in `Dockerfile.lt` |
+
+Key points:
+- **Ollama is NOT dockerized** — it runs as a native host process for direct GPU access. `docker-compose.prod.yml` grants the GPU to the `backend` and `task_executor` containers via an NVIDIA `deploy` reservation, and adds `host.docker.internal` so they can reach Ollama.
+- **onnxruntime-gpu** needs CUDA 12 while torch ships CUDA 13; `Dockerfile.lt` installs the CUDA-12 runtime libs and sets `LD_LIBRARY_PATH` so deepdoc OCR uses the GPU (≈10× faster parsing).
+- **Parallel parsing**: the prod compose runs **3 `task_executor` replicas** (each with a unique Redis consumer name via `$(hostname)`), so multiple document page-batches parse simultaneously (~3× throughput).
+- **Device visibility**: `grep "\[DEVICE\]"` in the logs shows exactly which model is on GPU vs CPU.
+- **Ollama keep-alive**: `OLLAMA_KEEP_ALIVE` in `backend/.env` (e.g. `1h`, `-1`, `30m`) keeps the model resident so chats don't cold-start; the app forwards it per request for the Ollama provider.
 
 ---
 
