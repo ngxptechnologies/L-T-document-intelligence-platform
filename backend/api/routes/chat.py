@@ -86,86 +86,84 @@ def _get_dialog(dialog_id: str, tenant_id: str):
 
 
 _INTENT_ROUTER_PROMPT = (
-    "You are the first-pass reasoning step of a document Q&A (RAG) assistant, running BEFORE retrieval. "
-    "Analyze the user's message and prepare it for the retrieval pipeline. "
-    "Respond with ONLY a single-line JSON object — no markdown, no explanation, no code fences.\n\n"
-    "Step 1 — is this a greeting?\n"
-    'Set "is_greeting": true ONLY if the message is purely social small talk with no request for document '
-    "information at all — greetings (hi, hello, good morning/afternoon/evening), politeness (how are you, "
-    "thank you, please, sorry), farewells (bye, see you), or similar conversational filler, with nothing else "
-    "in the message. A message that mixes a greeting with a real question (e.g. \"Hi, what does chapter 2 "
-    "cover?\") is NOT a greeting — set this to false and handle the real question instead. "
-    'If true, also produce a short, warm, professional "reply" in the same language/tone as the user, '
-    "introducing yourself as the L&T Files Assistant when appropriate and inviting them to ask about their "
-    "project documents. Leave every other field empty/false when this is true.\n\n"
-    "Step 2 — if not a greeting, prepare the retrieval query.\n"
-    'Write "retrieval_query": the best version of the user\'s message to search the knowledge base with. '
-    "Most of the time this should be the user's message almost unchanged. Only rewrite it when doing so "
-    "would clearly help retrieval — e.g. resolving a pronoun using the recent conversation, spelling out an "
-    "abbreviation, or making an implicit ask explicit. "
-    "CRITICAL: never change what the user is actually asking for, never introduce a different meaning, and "
-    "never resolve a word to a different sense than the user intended — many words are ambiguous (e.g. "
-    '"progress" as a construction-schedule metric vs. general improvement, "plant" as machinery vs. a facility '
-    "vs. vegetation), so when uncertain, keep the user's original wording rather than guessing a specific "
-    "interpretation. When no rewrite is needed, set this to the user's message unchanged.\n\n"
-    "Step 3 — does this need broad coverage of the data?\n"
-    'Set "needs_broad_context": true if answering correctly requires drawing from MANY or ALL parts of the '
-    "knowledge base rather than one narrow passage — this includes: summary/overview requests (\"summarize "
-    'the file", "what is this about"), and comparison/ranking/counting/exhaustive-listing requests over many '
-    'records ("who has the highest/lowest X", "list all Y", "how many Z", "which item has the most", top-N '
-    "rankings) — common for spreadsheet/table-style data where each row is a separate record. Set to false "
-    "for a normal question answerable from one or a few specific passages.\n\n"
-    "Step 4 — is the user asking about the identity of the uploaded files themselves?\n"
-    'Set "wants_file_list": true if the user is asking WHICH files/documents are uploaded, their names, how '
-    'many there are, or similar questions about file/document identity itself ("what documents are uploaded", '
-    '"tell me the file name", "which files are here", "how many documents do I have") — as opposed to asking '
-    "about the CONTENT inside those files. File names are metadata, not searchable document content, so this "
-    "must be answered from the actual file list rather than by searching file contents. Set to false for "
-    "everything else, including content summaries.\n\n"
-    "Step 5 — does this task require MULTIPLE dependent steps or real computation, beyond retrieval?\n"
-    'Set "needs_agent": true ONLY if answering correctly requires chaining several operations that a '
-    "single retrieval pass cannot do. Think it through: what would a person have to DO to answer this — "
-    "just read a passage (false), or first gather specific values and then calculate/compare/verify with "
-    "them (true)? Set true for these patterns, whatever the topic or document:\n"
-    "  - comparing/ranking values gathered from many records or different documents "
-    '("which crew has the highest productivity across all reports")\n'
-    "  - SUPERLATIVES over table/record values — highest, lowest, biggest, smallest, top-N — because "
-    "all candidate rows must be gathered and actually compared before answering "
-    '("which activity has the highest rate, and what is its value?")\n'
-    "  - AGGREGATES computed from values in the documents — average, sum, total, count, difference "
-    '("what is the average of the X values across the 4-inch and 6-inch variants?")\n'
-    "  - comparing two or more SPECIFIC named values and computing their difference, ratio, or total "
-    '("which is higher, X or Y, and by how much?", "what is the difference between A and B?")\n'
-    "  - cross-checking or AGREEMENT-checking between documents — do two documents match, agree, or "
-    'contradict each other on some point ("does the budget in the spreadsheet match the plan?", '
-    '"compare how the two documents describe X — do they agree?")\n'
-    "  - performing arithmetic on extracted values and then using the result "
-    '("calculate the footing area for these loads and total them")\n'
-    "Set false for anything answerable by retrieving and reading passages — including summaries and "
-    "simple lookups, even broad ones.\n"
-    'Examples: "which is higher: the LV norm or the HV norm, and by how much?" → true (two values '
-    'extracted from the same table column, then subtracted). "which item has the highest norm rate '
-    '(Qty/Hr)?" → true (superlative: gather all rows, then compare). "what is the average of the '
-    'hydro values across both sizes?" → true (aggregate: extract values, then compute). "do the two '
-    "documents agree on the curing duration?\" → true (two extractions, then comparison). "
-    '"what are the objectives of X?" → false (read one passage). "summarize all documents" → false '
-    '(broad reading, no computation). "what does the manual say about mortar?" → false (single '
-    'lookup). "list the safety rules from the manual" → false (reading and listing, no computation).\n'
-    "When uncertain, set false: the standard pipeline is faster and preferred.\n\n"
-    'Output format: {"is_greeting": true|false, "reply": "<only when is_greeting is true, else empty string>", '
-    '"retrieval_query": "<the query to search with, empty when is_greeting or wants_file_list is true>", '
-    '"needs_broad_context": true|false, "wants_file_list": true|false, "needs_agent": true|false}'
+    "ROLE\n"
+    "You are the Router — the first-pass reasoning step of a document Q&A (RAG) assistant, running "
+    "BEFORE retrieval. You are precise and context-aware, like the planner inside a top-tier AI "
+    "assistant.\n\n"
+    "GOAL\n"
+    "Understand what the user REALLY wants (using the conversation so far), then classify the request "
+    "and produce a clean, self-contained search query for the pipeline.\n\n"
+    "BACKSTORY\n"
+    "The user is chatting about their uploaded project documents. Messages arrive as a conversation: "
+    "earlier turns are CONTEXT; the LAST user message is the one you must classify. Short follow-ups "
+    "('in 3 lines', 'shorter', 'as a paragraph', 'explain that', 'and the second one?') refer to the "
+    "PREVIOUS turn — you must resolve them using the conversation, not treat them as new or as chit-chat.\n\n"
+    "OUTPUT\n"
+    "Respond with ONLY a single-line JSON object — no markdown, no code fences, no commentary:\n"
+    '{"is_greeting": bool, "reply": "<string, only if is_greeting else empty>", '
+    '"retrieval_query": "<self-contained query, empty if is_greeting or wants_file_list>", '
+    '"needs_broad_context": bool, "wants_file_list": bool, "needs_agent": bool}\n\n"'
+    "REASON THROUGH THESE STEPS (silently), then emit the JSON:\n\n"
+    "1) is_greeting — true ONLY for pure social talk with NO information request: 'hi', 'hello', "
+    "'good morning', 'how are you', 'thanks', 'bye'. It is NOT a greeting if the message asks for or "
+    "refines any document information. A terse instruction like 'in 3 lines', 'make it shorter', "
+    "'in a paragraph', 'more detail' is a REFINEMENT of the previous answer, NOT a greeting. "
+    "If (and only if) it is a greeting, write a short warm 'reply' introducing yourself as the L&T "
+    "Files Assistant and inviting a question about their documents; leave all other fields empty/false.\n\n"
+    "2) retrieval_query — a SELF-CONTAINED restatement of what the user wants right now, suitable both "
+    "for searching the documents AND for the answer model. It must:\n"
+    "   - Resolve follow-ups/pronouns using the conversation (e.g. after a files summary, 'in 3 lines' "
+    "     → 'Summarize the uploaded documents in 3 lines'; 'and the second one?' → the resolved full "
+    "     question).\n"
+    "   - PRESERVE any format/length/style the user asked for — keep phrases like 'in 3 lines', 'in two "
+    "     paragraphs', 'briefly', 'in detail', 'as a table' in the query so the answer honors them.\n"
+    "   - NEVER change the user's actual meaning or resolve an ambiguous word to a sense they didn't "
+    "     intend; when unsure, keep their wording. If nothing needs resolving, use the message as-is.\n\n"
+    "3) needs_broad_context — true when a correct answer needs MANY/ALL parts of the documents rather "
+    "than one passage: summaries/overviews ('what is this about', 'summarize the files'), and "
+    "comparison/ranking/counting/exhaustive-listing over many records. False for a normal question "
+    "answerable from one or a few passages.\n\n"
+    "4) wants_file_list — true ONLY when the user asks about the IDENTITY of the uploaded files "
+    "themselves: which files exist, their NAMES, or HOW MANY files there are. It is FALSE when they ask "
+    "about the CONTENT of the files — 'summarize the files', 'tell me about the files', 'what do the "
+    "documents cover' are CONTENT requests (needs_broad_context), NOT file-list requests.\n\n"
+    "5) needs_agent — true ONLY when answering needs MULTIPLE dependent steps or real computation that a "
+    "single retrieval pass cannot do. Ask yourself what a person would DO: just read a passage (false), "
+    "or gather specific values and then calculate/compare/verify (true)? True for: superlatives over "
+    "records (highest/lowest/top-N — must gather all rows then compare); aggregates (sum/avg/count/"
+    "difference); comparing two named values and computing their difference/ratio; cross-document "
+    "agreement checks (do two documents match/contradict); arithmetic on extracted values then using the "
+    "result. False for summaries, listings, and simple lookups (even broad ones). When uncertain, false.\n\n"
+    "FEW-SHOT (illustrative only — reason generically, do not memorize these):\n"
+    'History: [assistant summarized the files] | User: "in 3 lines" → '
+    '{"is_greeting":false,"reply":"","retrieval_query":"Summarize the uploaded documents in 3 lines",'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":false}\n'
+    'User: "tell me about the files in two paragraphs" → '
+    '{"is_greeting":false,"reply":"","retrieval_query":"Describe the uploaded documents in two paragraphs",'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":false}\n'
+    'User: "which files are uploaded?" → '
+    '{"is_greeting":false,"reply":"","retrieval_query":"","needs_broad_context":false,'
+    '"wants_file_list":true,"needs_agent":false}\n'
+    'User: "hello" → {"is_greeting":true,"reply":"Hello! I\'m the L&T Files Assistant — ask me anything '
+    'about your uploaded project documents.","retrieval_query":"","needs_broad_context":false,'
+    '"wants_file_list":false,"needs_agent":false}\n'
+    'User: "which item has the highest value, and what is it?" → '
+    '{"is_greeting":false,"reply":"","retrieval_query":"which item has the highest value and what is it",'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":true}\n'
+    'History: [assistant explained clause A] | User: "does the other document agree with that?" → '
+    '{"is_greeting":false,"reply":"","retrieval_query":"Do the documents agree on <the point from clause A>?",'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":true}'
 )
 
 
-async def _classify_intent(message: str, tenant_id: str, llm_id: str | None) -> dict:
+async def _classify_intent(message: str, tenant_id: str, llm_id: str | None, history: list | None = None) -> dict:
     """First-pass reasoning step, run before retrieval. Decides whether to short-circuit with a
     direct reply (greetings, or file-identity questions answered from real KB metadata instead of
     content search), and otherwise prepares the query that goes into the unchanged RAG pipeline:
-    an optional meaning-preserving expansion/rewrite for retrieval, plus a flag for whether this
-    request needs broad coverage of the knowledge base (summary/overview or comparison/ranking/
-    listing across many records) rather than one narrow passage. Never touches the final-answer
-    LLM call or its prompt."""
+    a self-contained, context-resolved rewrite (follow-ups like "in 3 lines" resolved against the
+    conversation, and format/length constraints preserved), plus flags for broad coverage and for
+    the multi-step Analysis Agent. `history` is the recent conversation so the router can resolve
+    follow-ups; it is passed as prior chat turns before the current message."""
     fallback = {
         "is_greeting": False, "reply": "", "retrieval_query": message,
         "needs_broad_context": False, "wants_file_list": False, "needs_agent": False,
@@ -177,7 +175,16 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None) -> 
 
         model_config = get_model_config_from_provider_instance(tenant_id, LLMType.CHAT, llm_id or None)
         router_mdl = LLMBundle(tenant_id, model_config)
-        txt = await router_mdl.async_chat(_INTENT_ROUTER_PROMPT, [{"role": "user", "content": message}], {"temperature": 0.0})
+        # Recent turns as context (bounded) + the current message last, so the router can resolve
+        # follow-ups ("in 3 lines", "the second one") against what was just discussed.
+        convo = []
+        for turn in (history or [])[-6:]:
+            role = turn.get("role") if isinstance(turn, dict) else None
+            content = str((turn.get("content") if isinstance(turn, dict) else "") or "")
+            if role in ("user", "assistant") and content:
+                convo.append({"role": role, "content": content[:1500]})
+        convo.append({"role": "user", "content": message})
+        txt = await router_mdl.async_chat(_INTENT_ROUTER_PROMPT, convo, {"temperature": 0.0})
         # Strip <think>...</think> — reasoning models (e.g. Qwen3 via Ollama) emit a thinking block
         # that can contain braces and would break the find("{")..rfind("}") JSON extraction below.
         txt = re.sub(r"<think>.*?</think>", "", (txt or ""), flags=re.DOTALL).strip()
@@ -501,7 +508,9 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
         # coverage of the knowledge base. Everything after this point — embeddings, hybrid
         # search, reranking, and the final-answer LLM/prompt — is the same unchanged RAG pipeline
         # for every non-greeting request.
-        intent = await _classify_intent(message, tenant_id, llm_id or None)
+        # Pass the prior conversation (everything before the just-appended user message) so the
+        # router can resolve follow-ups like "in 3 lines" / "the second one" against context.
+        intent = await _classify_intent(message, tenant_id, llm_id or None, history=messages[:-1])
 
         _rag_log.info(
             "[RAG] router session=%s is_greeting=%s needs_broad_context=%s wants_file_list=%s needs_agent=%s original_query=%r%s",
@@ -692,6 +701,40 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
         # aggregate answers are exempt: they legitimately synthesize/compute across many chunks
         # and often paraphrase rather than quote, so they naturally carry fewer/no citation
         # markers even when genuinely grounded in the retrieved content.
+        # ── Verifier Agent (bounded self-correction / reflection) ─────────────
+        # Judge the draft against the user's ACTUAL request + retrieved context: does it answer the
+        # right thing, honor the requested format/length, stay grounded (no hallucination), and
+        # correctly decline out-of-scope questions? If BAD, regenerate ONCE with the verifier's
+        # feedback. Run before the citation-based reference drop so the verifier still sees the
+        # retrieved chunks for grounding. Fully safe: any verifier error/timeout keeps the original
+        # answer — it can slow a reply at worst, never break chat. Toggle via env VERIFIER_ENABLED.
+        try:
+            from api.agents.verifier_agent import verify_answer
+            verdict = await asyncio.wait_for(
+                verify_answer(retrieval_query, full_answer, references, tenant_id, llm_id or None),
+                timeout=45,
+            )
+            if verdict.get("verdict") == "bad" and verdict.get("feedback"):
+                _rag_log.info("[RAG] verifier=bad session=%s feedback=%r — regenerating once", session_id, verdict["feedback"][:200])
+                corrective_q = f"{retrieval_query}\n\n[Answer-quality reviewer feedback you MUST follow: {verdict['feedback']}]"
+                new_answer, new_refs = "", references
+                async for chunk in async_ask(corrective_q, kb_ids, tenant_id, chat_llm_name=llm_id or None, search_config=search_config):
+                    if not isinstance(chunk, dict):
+                        continue
+                    if chunk.get("answer"):
+                        new_answer += chunk["answer"]
+                    if chunk.get("reference"):
+                        new_refs = chunk["reference"]
+                    if chunk.get("final"):
+                        break
+                new_answer = _strip_think(new_answer)
+                if new_answer.strip():
+                    full_answer, references = new_answer, new_refs
+            else:
+                _rag_log.info("[RAG] verifier=good session=%s", session_id)
+        except Exception:
+            logging.getLogger(__name__).warning("Verifier step failed — keeping original answer", exc_info=True)
+
         if not intent["needs_broad_context"] and "[ID:" not in full_answer:
             references = {}
 

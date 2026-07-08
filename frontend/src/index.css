@@ -39,7 +39,17 @@
   /* Prose overrides for chat */
   .chat-prose p { margin: 0 0 0.5rem; }
   .chat-prose p:last-child { margin-bottom: 0; }
-  .chat-prose ul, .chat-prose ol { margin: 0.25rem 0 0.5rem 1rem; }
+  /* Tailwind's preflight reset strips list markers (list-style: none). Restore them so markdown
+     bullets/numbers render as real bullets/numbers instead of looking like plain paragraphs. */
+  .chat-prose ul { list-style: disc outside; padding-left: 1.5rem; margin: 0.25rem 0 0.5rem; }
+  .chat-prose ol { list-style: decimal outside; padding-left: 1.5rem; margin: 0.25rem 0 0.5rem; }
+  .chat-prose li { margin: 0.15rem 0; }
+  .chat-prose li > p { margin: 0; }        /* remark-gfm wraps loose list items in <p> — kill extra gap */
+  .chat-prose ul ul, .chat-prose ol ol, .chat-prose ul ol, .chat-prose ol ul { margin: 0.15rem 0; }
+  .chat-prose h1, .chat-prose h2, .chat-prose h3 { font-weight: 600; margin: 0.6rem 0 0.3rem; line-height: 1.3; }
+  .chat-prose h1 { font-size: 1.15em; }
+  .chat-prose h2 { font-size: 1.08em; }
+  .chat-prose h3 { font-size: 1.02em; }
   .chat-prose code {
     background: rgba(0,0,0,0.06);
     padding: 0.1em 0.35em;
