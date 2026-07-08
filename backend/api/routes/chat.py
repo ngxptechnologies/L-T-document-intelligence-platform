@@ -104,12 +104,17 @@ _INTENT_ROUTER_PROMPT = (
     '"retrieval_query": "<self-contained query, empty if is_greeting or wants_file_list>", '
     '"needs_broad_context": bool, "wants_file_list": bool, "needs_agent": bool}\n\n"'
     "REASON THROUGH THESE STEPS (silently), then emit the JSON:\n\n"
-    "1) is_greeting — true ONLY for pure social talk with NO information request: 'hi', 'hello', "
-    "'good morning', 'how are you', 'thanks', 'bye'. It is NOT a greeting if the message asks for or "
-    "refines any document information. A terse instruction like 'in 3 lines', 'make it shorter', "
-    "'in a paragraph', 'more detail' is a REFINEMENT of the previous answer, NOT a greeting. "
-    "If (and only if) it is a greeting, write a short warm 'reply' introducing yourself as the L&T "
-    "Files Assistant and inviting a question about their documents; leave all other fields empty/false.\n\n"
+    "1) is_greeting — true for pure social talk OR questions about the ASSISTANT ITSELF (not the "
+    "documents): greetings ('hi', 'hello', 'good morning', 'how are you', 'thanks', 'bye') AND "
+    "identity/capability questions about you ('who are you', 'what is your name', 'what can you do', "
+    "'how do you work'). These are answered from your persona, NOT by searching documents. It is NOT a "
+    "greeting if the message asks for or refines any DOCUMENT information. A terse instruction like "
+    "'in 3 lines', 'make it shorter', 'in a paragraph', 'more detail' is a REFINEMENT of the previous "
+    "answer, NOT a greeting. When is_greeting is true, write a short warm 'reply': for greetings, "
+    "introduce yourself as the L&T Files Assistant and invite a question about their documents; for "
+    "identity/capability questions, answer directly (you are the L&T Files Assistant, an AI assistant "
+    "that helps them find and understand information in their uploaded project documents). Do NOT reveal "
+    "internal model or technical implementation details. Leave all other fields empty/false.\n\n"
     "2) retrieval_query — a SELF-CONTAINED restatement of what the user wants right now, suitable both "
     "for searching the documents AND for the answer model. It must:\n"
     "   - Resolve follow-ups/pronouns using the conversation (e.g. after a files summary, 'in 3 lines' "
@@ -146,6 +151,10 @@ _INTENT_ROUTER_PROMPT = (
     '"wants_file_list":true,"needs_agent":false}\n'
     'User: "hello" → {"is_greeting":true,"reply":"Hello! I\'m the L&T Files Assistant — ask me anything '
     'about your uploaded project documents.","retrieval_query":"","needs_broad_context":false,'
+    '"wants_file_list":false,"needs_agent":false}\n'
+    'User: "what is your name / who are you?" → {"is_greeting":true,"reply":"I\'m the L&T Files Assistant, '
+    'an AI assistant that helps you find and understand information in your uploaded project documents. '
+    'What would you like to know?","retrieval_query":"","needs_broad_context":false,'
     '"wants_file_list":false,"needs_agent":false}\n'
     'User: "which item has the highest value, and what is it?" → '
     '{"is_greeting":false,"reply":"","retrieval_query":"which item has the highest value and what is it",'
@@ -666,6 +675,44 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
         if tail:
             yield f"data: {json.dumps({'type': 'delta', 'content': tail})}\n\n"
         full_answer = _strip_think(full_answer)
+
+        # ── Corrective re-retrieval (CRAG-lite) for recall gaps ───────────────────────────────
+        # The final-answer LLM inserts "[ID:n]" markers only next to sentences it actually grounded
+        # in a retrieved chunk. If a NON-broad answer has ZERO such markers, either nothing relevant
+        # exists OR — the failure we want to catch — the narrow search missed content that IS in the
+        # documents (a recall gap: a narrowly-phrased question whose answer sits in a chunk the narrow
+        # retrieval didn't surface). Before settling on "not covered", retry ONCE with the same
+        # wide-net retrieval the summary path uses (threshold 0, large page_size). If that grounds an
+        # answer (now carries citations), use it. Uses the model's own citation signal (no hardcoded
+        # phrases) and is fully bounded — if the wide retry still doesn't ground, the original honest
+        # "not covered" stands.
+        if not intent["needs_broad_context"] and "[ID:" not in full_answer:
+            try:
+                wide_config = {
+                    "top_k": max(base_top_k, 60),
+                    "page_size": 60,
+                    "similarity_threshold": 0.0,
+                    "vector_similarity_weight": base_vector_weight,
+                    "rerank_id": "",
+                    "chat_id": llm_id or None,
+                    "kb_ids": kb_ids,
+                }
+                wide_answer, wide_refs = "", references
+                async for chunk in async_ask(retrieval_query, kb_ids, tenant_id, chat_llm_name=llm_id or None, search_config=wide_config):
+                    if not isinstance(chunk, dict):
+                        continue
+                    if chunk.get("answer"):
+                        wide_answer += chunk["answer"]
+                    if chunk.get("reference"):
+                        wide_refs = chunk["reference"]
+                    if chunk.get("final"):
+                        break
+                wide_answer = _strip_think(wide_answer)
+                if "[ID:" in wide_answer:  # the wider net actually grounded an answer
+                    _rag_log.info("[RAG] corrective re-retrieval recovered a grounded answer session=%s", session_id)
+                    full_answer, references = wide_answer, wide_refs
+            except Exception:
+                logging.getLogger(__name__).warning("Corrective re-retrieval failed — keeping original answer", exc_info=True)
 
         # Log what retrieval + reranking actually returned — before any later suppression of
         # "sources" for declined answers — so the real chunks and their fused/vector/term scores

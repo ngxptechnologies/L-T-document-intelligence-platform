@@ -56,18 +56,38 @@ def _md_to_docx_paragraph(doc, line: str):
 
 
 def _add_inline_md(paragraph, text: str):
-    """Add text with inline bold/italic markdown to a docx paragraph."""
-    # Split on **bold** and *italic* markers
-    parts = re.split(r"(\*\*[^*]+\*\*|\*[^*]+\*)", text)
-    for part in parts:
-        if part.startswith("**") and part.endswith("**"):
-            run = paragraph.add_run(part[2:-2])
-            run.bold = True
-        elif part.startswith("*") and part.endswith("*"):
-            run = paragraph.add_run(part[1:-1])
-            run.italic = True
-        else:
-            paragraph.add_run(part)
+    """Add text with inline bold/italic markdown to a docx paragraph. Also honors <br> as a real
+    line break (LLMs use it to pack multiple points on one line/bullet)."""
+    for seg_idx, seg in enumerate(_split_br(text)):
+        if seg_idx > 0:
+            paragraph.add_run().add_break()   # <br> -> line break within the paragraph
+        # Split on **bold** and *italic* markers
+        parts = re.split(r"(\*\*[^*]+\*\*|\*[^*]+\*)", seg)
+        for part in parts:
+            if part.startswith("**") and part.endswith("**"):
+                run = paragraph.add_run(part[2:-2])
+                run.bold = True
+            elif part.startswith("*") and part.endswith("*"):
+                run = paragraph.add_run(part[1:-1])
+                run.italic = True
+            else:
+                paragraph.add_run(part)
+
+
+_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+
+
+def _split_br(text: str) -> List[str]:
+    """Split a string on <br>/<br/>/<br /> variants (LLMs use these for line breaks inside
+    markdown table cells, where a real newline would break the table)."""
+    return _BR_RE.split(text or "")
+
+
+def _cell_to_reportlab(text: str) -> str:
+    """Convert a (possibly multi-line via <br>) markdown table cell into reportlab paragraph markup:
+    each <br>-separated segment is HTML-escaped + bold/italic-converted, then rejoined with a real
+    <br/> so reportlab renders proper line breaks inside the cell."""
+    return "<br/>".join(_md_to_reportlab(seg.strip()) for seg in _split_br(text))
 
 
 def _md_to_reportlab(text: str) -> str:
@@ -75,6 +95,9 @@ def _md_to_reportlab(text: str) -> str:
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
     text = re.sub(r"\*(.+?)\*", r"<i>\1</i>", text)
+    # Restore <br> (escaped above) as a real reportlab line break, so multi-point paragraphs/bullets
+    # don't render literal "<br>" text.
+    text = re.sub(r"&lt;br\s*/?&gt;", "<br/>", text, flags=re.IGNORECASE)
     return text
 
 
@@ -118,17 +141,28 @@ def _add_docx_table(doc, table_lines: List[str]):
     tbl = doc.add_table(rows=len(rows), cols=col_count)
     tbl.style = "Table Grid"
 
+    from docx.enum.table import WD_ALIGN_VERTICAL
     for r_idx, row_cells in enumerate(rows):
         row = tbl.rows[r_idx]
         for c_idx, cell_text in enumerate(row_cells):
             if c_idx >= col_count:
                 break
             cell = row.cells[c_idx]
+            cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
             cell.text = ""
             p = cell.paragraphs[0]
-            run = p.add_run(cell_text)
-            if r_idx == 0:  # header row — bold
-                run.bold = True
+            # Cells often pack several points separated by <br>; render each on its own line so the
+            # cell isn't a cramped run-on with literal "<br>" text. Bold markdown inside is honored.
+            segments = _split_br(cell_text)
+            for s_idx, seg in enumerate(segments):
+                seg = seg.strip()
+                if s_idx > 0:
+                    p.add_run().add_break()   # line break within the same cell
+                if r_idx == 0:  # header row — bold, plain text
+                    run = p.add_run(seg.replace("**", ""))
+                    run.bold = True
+                else:
+                    _add_inline_md(p, seg)    # honor **bold**/*italic* inside the cell line
 
     doc.add_paragraph("")
 
@@ -252,14 +286,33 @@ def _build_pdf(title: str, messages: list, include_refs: bool) -> str:
                         i += 1
                     rows = _parse_table_rows(table_block)
                     if rows:
-                        tbl = Table(rows, hAlign="LEFT")
+                        from reportlab.platypus import Paragraph as _P
+                        from reportlab.lib.styles import ParagraphStyle as _PS
+                        # Wrap each cell in a Paragraph so long text WRAPS (raw strings overflow the
+                        # page) and <br> renders as real line breaks. Fixed column widths keep the
+                        # table aligned within the page; header cells are white bold on the blue bg.
+                        col_count = max(len(r) for r in rows)
+                        cell_style = _PS("PdfCell", fontName="Helvetica", fontSize=9, leading=12)
+                        head_style = _PS("PdfCellH", fontName="Helvetica-Bold", fontSize=9, leading=12, textColor=rl_colors.white)
+                        prows = []
+                        for r_idx, row in enumerate(rows):
+                            st = head_style if r_idx == 0 else cell_style
+                            cells = [_P(_cell_to_reportlab(c), st) for c in row]
+                            while len(cells) < col_count:
+                                cells.append(_P("", cell_style))
+                            prows.append(cells)
+                        total_w = 468.0  # ~usable width on letter with 1in margins
+                        if col_count <= 1:
+                            col_widths = [total_w]
+                        else:
+                            first = total_w * 0.30
+                            col_widths = [first] + [(total_w - first) / (col_count - 1)] * (col_count - 1)
+                        tbl = Table(prows, colWidths=col_widths, hAlign="LEFT")
                         tbl.setStyle(TableStyle([
                             ("BACKGROUND", (0, 0), (-1, 0), rl_colors.HexColor("#1a56db")),
-                            ("TEXTCOLOR", (0, 0), (-1, 0), rl_colors.white),
-                            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                            ("FONTSIZE", (0, 0), (-1, -1), 10),
                             ("GRID", (0, 0), (-1, -1), 0.5, rl_colors.grey),
                             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [rl_colors.white, rl_colors.HexColor("#f3f4f6")]),
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
                             ("LEFTPADDING", (0, 0), (-1, -1), 6),
                             ("RIGHTPADDING", (0, 0), (-1, -1), 6),
                             ("TOPPADDING", (0, 0), (-1, -1), 4),

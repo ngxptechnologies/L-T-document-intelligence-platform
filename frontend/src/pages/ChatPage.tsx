@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import rehypeRaw from 'rehype-raw'   // render inline HTML like <br> (used inside markdown table cells)
 import { chatApi, ChatSession, Message, References } from '@/api/chat'
 import { getErrorMessage } from '@/api/client'
 import { useAuthStore } from '@/store/auth'
@@ -545,7 +546,7 @@ export default function ChatPage() {
                         {msg.role === 'assistant' ? (
                           msg.content ? (
                             <div className="chat-prose">
-                              <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                              <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>{msg.content}</ReactMarkdown>
                             </div>
                           ) : (
                             streaming && i === messages.length - 1

@@ -2,7 +2,9 @@
 FROM node:20-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json* ./
-RUN npm ci
+# `npm install` (not `npm ci`) so newly added deps in package.json (e.g. rehype-raw) resolve even
+# when package-lock.json hasn't been regenerated. It reconciles the lock during the build.
+RUN npm install
 COPY . .
 RUN npm run build
 
