@@ -102,7 +102,8 @@ _INTENT_ROUTER_PROMPT = (
     "Respond with ONLY a single-line JSON object — no markdown, no code fences, no commentary:\n"
     '{"is_greeting": bool, "reply": "<string, only if is_greeting else empty>", '
     '"retrieval_query": "<self-contained query, empty if is_greeting or wants_file_list>", '
-    '"needs_broad_context": bool, "wants_file_list": bool, "needs_agent": bool}\n\n"'
+    '"needs_broad_context": bool, "wants_file_list": bool, "needs_agent": bool, '
+    '"scope_files": ["<exact file name(s) the user is specifically asking about; [] if all/none>"]}\n\n"'
     "REASON THROUGH THESE STEPS (silently), then emit the JSON:\n\n"
     "1) is_greeting — true for pure social talk OR questions about the ASSISTANT ITSELF (not the "
     "documents): greetings ('hi', 'hello', 'good morning', 'how are you', 'thanks', 'bye') AND "
@@ -110,11 +111,15 @@ _INTENT_ROUTER_PROMPT = (
     "'how do you work'). These are answered from your persona, NOT by searching documents. It is NOT a "
     "greeting if the message asks for or refines any DOCUMENT information. A terse instruction like "
     "'in 3 lines', 'make it shorter', 'in a paragraph', 'more detail' is a REFINEMENT of the previous "
-    "answer, NOT a greeting. When is_greeting is true, write a short warm 'reply': for greetings, "
-    "introduce yourself as the L&T Files Assistant and invite a question about their documents; for "
-    "identity/capability questions, answer directly (you are the L&T Files Assistant, an AI assistant "
-    "that helps them find and understand information in their uploaded project documents). Do NOT reveal "
-    "internal model or technical implementation details. Leave all other fields empty/false.\n\n"
+    "answer, NOT a greeting. When is_greeting is true, write a natural, warm, HUMAN 'reply' — like "
+    "ChatGPT or Claude would, NOT a rigid canned line. Actually RESPOND to what they said: if they ask "
+    "'how are you?', say you're doing well and thank them for asking; if they say 'thanks', acknowledge "
+    "it warmly; if they greet you, greet back. Then, in the same short reply, briefly mention you're the "
+    "L&T Files Assistant and invite a question about their uploaded documents. For identity/capability "
+    "questions, answer directly (you are the L&T Files Assistant, an AI assistant that helps them find "
+    "and understand information in their uploaded project documents). Keep it to 1–2 short, friendly "
+    "sentences; vary the wording naturally. Do NOT reveal internal model or technical implementation "
+    "details. Leave all other fields empty/false.\n\n"
     "2) retrieval_query — a SELF-CONTAINED restatement of what the user wants right now, suitable both "
     "for searching the documents AND for the answer model. It must:\n"
     "   - Resolve follow-ups/pronouns using the conversation (e.g. after a files summary, 'in 3 lines' "
@@ -123,7 +128,14 @@ _INTENT_ROUTER_PROMPT = (
     "   - PRESERVE any format/length/style the user asked for — keep phrases like 'in 3 lines', 'in two "
     "     paragraphs', 'briefly', 'in detail', 'as a table' in the query so the answer honors them.\n"
     "   - NEVER change the user's actual meaning or resolve an ambiguous word to a sense they didn't "
-    "     intend; when unsure, keep their wording. If nothing needs resolving, use the message as-is.\n\n"
+    "     intend; when unsure, keep their wording. If nothing needs resolving, use the message as-is.\n"
+    "   - INCLUDE EVERY PART of what the user asked — do not drop any word or sub-question. If the "
+    "     message asks several things at once (e.g. 'summarize the files and tell me the warranty and "
+    "     the penalties'), the retrieval_query must keep ALL of them so nothing is missed.\n"
+    "   - SCOPE: if the user names a SPECIFIC file (e.g. 'summarize construction-doc') restrict the "
+    "     query to that file. If they refer to the files generally ('the files', 'the documents', 'all "
+    "     files', 'uploaded files') the query covers ALL files — never silently narrow a request about "
+    "     all the files down to one.\n\n"
     "3) needs_broad_context — true when a correct answer needs MANY/ALL parts of the documents rather "
     "than one passage: summaries/overviews ('what is this about', 'summarize the files'), and "
     "comparison/ranking/counting/exhaustive-listing over many records. False for a normal question "
@@ -139,33 +151,54 @@ _INTENT_ROUTER_PROMPT = (
     "difference); comparing two named values and computing their difference/ratio; cross-document "
     "agreement checks (do two documents match/contradict); arithmetic on extracted values then using the "
     "result. False for summaries, listings, and simple lookups (even broad ones). When uncertain, false.\n\n"
+    "6) scope_files — which uploaded files the user is SPECIFICALLY asking about. A message may include a "
+    "bracketed list of the project's real file names; use it to match. Rules:\n"
+    "   - If the user names or clearly points at specific file(s) — by file name, or by an unambiguous "
+    "description of any file type ('the excel'/'the spreadsheet', 'the csv', 'the text file', 'the "
+    "powerpoint'/'the slides'/'the ppt', 'the word doc', 'the image'/'the photo'/'the scan', 'the "
+    "contract', 'the report', 'the first/second document') — put the EXACT matching file name(s) from "
+    "the provided list into scope_files (one or more). Match by the file's extension and/or its "
+    "subject, whatever the type.\n"
+    "   - If the user refers to the files generally or says nothing specific ('the files', 'the "
+    "documents', 'all files', 'summarize everything', or just a topic) → scope_files = [] (meaning ALL "
+    "files; never guess a single file when they meant all).\n"
+    "   - For a COMPARE request over two named files, put BOTH names in scope_files.\n"
+    "   - Copy names EXACTLY from the provided list; never invent a name. If unsure, use []."
     "FEW-SHOT (illustrative only — reason generically, do not memorize these):\n"
     'History: [assistant summarized the files] | User: "in 3 lines" → '
     '{"is_greeting":false,"reply":"","retrieval_query":"Summarize the uploaded documents in 3 lines",'
-    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":false}\n'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":false,"scope_files":[]}\n'
     'User: "tell me about the files in two paragraphs" → '
     '{"is_greeting":false,"reply":"","retrieval_query":"Describe the uploaded documents in two paragraphs",'
-    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":false}\n'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":false,"scope_files":[]}\n'
+    'User: "give the summary of the uploaded files" → '
+    '{"is_greeting":false,"reply":"","retrieval_query":"Summarize the content of every uploaded document, '
+    'covering each file","needs_broad_context":true,"wants_file_list":false,"needs_agent":false,"scope_files":[]}\n'
+    'Files: [a.pdf, data.xlsx] | User: "summarize the excel file" → '
+    '{"is_greeting":false,"reply":"","retrieval_query":"Summarize the contents of data.xlsx",'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":false,"scope_files":["data.xlsx"]}\n'
+    'Files: [contract.pdf, report.pdf] | User: "compare the contract and the report" → '
+    '{"is_greeting":false,"reply":"","retrieval_query":"Compare contract.pdf and report.pdf",'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":true,"scope_files":["contract.pdf","report.pdf"]}\n'
     'User: "which files are uploaded?" → '
     '{"is_greeting":false,"reply":"","retrieval_query":"","needs_broad_context":false,'
-    '"wants_file_list":true,"needs_agent":false}\n'
-    'User: "hello" → {"is_greeting":true,"reply":"Hello! I\'m the L&T Files Assistant — ask me anything '
-    'about your uploaded project documents.","retrieval_query":"","needs_broad_context":false,'
-    '"wants_file_list":false,"needs_agent":false}\n'
-    'User: "what is your name / who are you?" → {"is_greeting":true,"reply":"I\'m the L&T Files Assistant, '
-    'an AI assistant that helps you find and understand information in your uploaded project documents. '
-    'What would you like to know?","retrieval_query":"","needs_broad_context":false,'
-    '"wants_file_list":false,"needs_agent":false}\n'
+    '"wants_file_list":true,"needs_agent":false,"scope_files":[]}\n'
+    'User: "hello" → {"is_greeting":true,"reply":"Hi there! I\'m the L&T Files Assistant — happy to help. '
+    'Ask me anything about your uploaded project documents.","retrieval_query":"","needs_broad_context":false,'
+    '"wants_file_list":false,"needs_agent":false,"scope_files":[]}\n'
+    'User: "how are you?" → {"is_greeting":true,"reply":"I\'m doing well, thanks for asking! I\'m the L&T '
+    'Files Assistant — what would you like to know about your uploaded documents?","retrieval_query":"",'
+    '"needs_broad_context":false,"wants_file_list":false,"needs_agent":false,"scope_files":[]}\n'
     'User: "which item has the highest value, and what is it?" → '
     '{"is_greeting":false,"reply":"","retrieval_query":"which item has the highest value and what is it",'
-    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":true}\n'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":true,"scope_files":[]}\n'
     'History: [assistant explained clause A] | User: "does the other document agree with that?" → '
     '{"is_greeting":false,"reply":"","retrieval_query":"Do the documents agree on <the point from clause A>?",'
-    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":true}'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":true,"scope_files":[]}'
 )
 
 
-async def _classify_intent(message: str, tenant_id: str, llm_id: str | None, history: list | None = None) -> dict:
+async def _classify_intent(message: str, tenant_id: str, llm_id: str | None, history: list | None = None, file_names: list | None = None) -> dict:
     """First-pass reasoning step, run before retrieval. Decides whether to short-circuit with a
     direct reply (greetings, or file-identity questions answered from real KB metadata instead of
     content search), and otherwise prepares the query that goes into the unchanged RAG pipeline:
@@ -176,6 +209,7 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None, his
     fallback = {
         "is_greeting": False, "reply": "", "retrieval_query": message,
         "needs_broad_context": False, "wants_file_list": False, "needs_agent": False,
+        "scope_files": [],
     }
     try:
         from api.db.services.llm_service import LLMBundle
@@ -192,6 +226,11 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None, his
             content = str((turn.get("content") if isinstance(turn, dict) else "") or "")
             if role in ("user", "assistant") and content:
                 convo.append({"role": role, "content": content[:1500]})
+        # Give the router the real file names so it can decide whether the user scoped the request
+        # to specific files (e.g. "summarize the excel", "compare the contract and the report").
+        if file_names:
+            listing = "\n".join(f"- {n}" for n in file_names)
+            convo.append({"role": "user", "content": f"[The files currently in this project are:\n{listing}]"})
         convo.append({"role": "user", "content": message})
         txt = await router_mdl.async_chat(_INTENT_ROUTER_PROMPT, convo, {"temperature": 0.0})
         # Strip <think>...</think> — reasoning models (e.g. Qwen3 via Ollama) emit a thinking block
@@ -205,6 +244,10 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None, his
         retrieval_query = str(parsed.get("retrieval_query") or "").strip() or message
         needs_broad_context = bool(parsed.get("needs_broad_context"))
         wants_file_list = bool(parsed.get("wants_file_list"))
+        scope_files = parsed.get("scope_files") or []
+        if not isinstance(scope_files, list):
+            scope_files = []
+        scope_files = [str(f).strip() for f in scope_files if str(f).strip()]
         return {
             "is_greeting": is_greeting,
             "reply": str(parsed.get("reply") or ""),
@@ -212,11 +255,73 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None, his
             "needs_broad_context": needs_broad_context,
             "wants_file_list": wants_file_list,
             "needs_agent": bool(parsed.get("needs_agent")),
+            "scope_files": scope_files,
         }
     except Exception:
         import logging
         logging.getLogger(__name__).warning("Intent routing failed, defaulting to plain document_query", exc_info=True)
         return fallback
+
+
+_FILE_LIST_PROMPT = (
+    "ROLE\n"
+    "You are the L&T Files Assistant answering a user's question about WHICH files are in their "
+    "project. You reply like a helpful, natural human assistant (ChatGPT/Claude quality) — not with a "
+    "rigid template.\n\n"
+    "GOAL\n"
+    "Answer the user's exact question directly and conversationally, using ONLY the authoritative list "
+    "of file names given to you. The list below is the complete, exact set of files in this project.\n\n"
+    "RULES\n"
+    "1. Read the user's question carefully and answer EVERY part of it. If they ask how many files / "
+    "whether there is only one or more than one → state the count clearly ('There are two files…', "
+    "'There's just one file…'). If they ask whether there are any OTHER files → tell them these are all "
+    "the files there are; there are no others.\n"
+    "2. Always list the file names exactly as given (a short bulleted list), so they can see them.\n"
+    "3. Never invent, rename, drop, or add a file. Use the names verbatim. Do not describe file CONTENT "
+    "— only their identity/names/count.\n"
+    "4. Be warm and concise — a sentence answering their question, then the list. Same language as the user.\n"
+    "5. Output ONLY the reply — no preamble, no reasoning, no <think> content."
+)
+
+
+async def _compose_file_list_reply(message: str, names: list, tenant_id: str, llm_id: str | None) -> str:
+    """Natural-language answer to a 'which/how many files' question, grounded in the real file list.
+
+    The file names are authoritative (from the DB); the LLM only phrases a human reply around them and
+    the user's exact wording (count, 'any others?', names). Falls back to a plain deterministic list on
+    any error so this path never breaks.
+    """
+    def _fallback() -> str:
+        if not names:
+            return "No files have been uploaded to this project yet."
+        bullet_list = "\n".join(f"- {n}" for n in names)
+        if len(names) == 1:
+            return f"There is just one file in this project:\n\n{bullet_list}"
+        return f"There are {len(names)} files in this project:\n\n{bullet_list}"
+
+    if not names:
+        return _fallback()
+    try:
+        from api.db.services.llm_service import LLMBundle
+        from api.db.joint_services.tenant_model_service import get_model_config_from_provider_instance
+        from common.constants import LLMType
+        model_config = get_model_config_from_provider_instance(tenant_id, LLMType.CHAT, llm_id or None)
+        mdl = LLMBundle(tenant_id, model_config)
+        listing = "\n".join(f"- {n}" for n in names)
+        user_content = (
+            f"The project contains exactly {len(names)} file(s):\n{listing}\n\n"
+            f"The user asked: \"{message}\"\n\nWrite the reply."
+        )
+        out = await mdl.async_chat(_FILE_LIST_PROMPT, [{"role": "user", "content": user_content}], {"temperature": 0.2})
+        out = _strip_think(out or "").strip()
+        # Guard against a degenerate reply that dropped the file names entirely.
+        if out and any(n.split()[0][:8].lower() in out.lower() for n in names if n):
+            return out
+        return _fallback()
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning("File-list reply composition failed — using plain list", exc_info=True)
+        return _fallback()
 
 
 _SYSTEM_PROMPT = (
@@ -457,6 +562,50 @@ def _fmt_references(raw) -> dict:
     }
 
 
+def _context_doc_names(references) -> set:
+    """Distinct source file names present in the retrieved context (the excerpts the LLM saw)."""
+    if not isinstance(references, dict):
+        return set()
+    names = set()
+    for c in references.get("chunks", []):
+        n = (c.get("document_name") or "").strip()
+        if n:
+            names.add(n)
+    for d in references.get("doc_aggs", []):
+        n = (d.get("doc_name") or "").strip()
+        if n:
+            names.add(n)
+    return names
+
+
+def _enforce_source_attribution(answer: str, references) -> str:
+    """Deterministic guard over the "(filename)" source attributions the answer prompt adds.
+
+    The answer prompt (rag/prompts/ask_summary.md, Rule 9) tags each point/section with its source
+    file name ONLY when the retrieved context spans MORE THAN ONE file, so the user can see where
+    each part came from. That per-segment placement can only be done by the LLM — this pipeline
+    emits no [ID:n] citation markers to map answer text back to a chunk deterministically — so we
+    keep the model's attributions when the context genuinely spans 2+ files.
+
+    But an LLM can't be trusted to reliably SUPPRESS attribution when only one file is involved
+    (observed: it tags every bullet with the single file name = redundant noise). That half IS
+    deterministic, so we enforce it in code: when the context has 0 or 1 distinct file, strip every
+    "(<known file name>)" parenthetical from the answer. Only exact known file names are removed, so
+    legitimate parentheticals (e.g. "(GCC 9.12)", "(see clause 4.5)") are never touched.
+    Fully additive and safe: on any unexpected shape it returns the answer unchanged.
+    """
+    try:
+        files = _context_doc_names(references)
+        if len(files) >= 2:
+            return answer  # genuine multi-file context — trust the prompt's per-section attribution
+        import re as _re
+        for f in files:  # 0 or 1 file → remove redundant "(filename)" tags the model may have added
+            answer = _re.sub(r"[ \t]*\(" + _re.escape(f) + r"\)", "", answer)
+        return answer
+    except Exception:
+        return answer
+
+
 async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: str) -> AsyncGenerator[str, None]:
     try:
         from api.db.services.conversation_service import ConversationService
@@ -517,13 +666,32 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
         # coverage of the knowledge base. Everything after this point — embeddings, hybrid
         # search, reranking, and the final-answer LLM/prompt — is the same unchanged RAG pipeline
         # for every non-greeting request.
+        # Authoritative document list for this project (id + name). Used to (a) let the router
+        # detect when the user is asking about specific named files, (b) answer file-list questions,
+        # and (c) guarantee per-file coverage on multi-file summaries. Fetched once here.
+        project_docs = []
+        try:
+            from api.db.services.document_service import DocumentService
+            for kid in kb_ids:
+                project_docs.extend((d.id, d.name) for d in DocumentService.query(kb_id=kid, status="1"))
+        except Exception:
+            project_docs = []
+        doc_names = [n for _, n in project_docs]
+
         # Pass the prior conversation (everything before the just-appended user message) so the
-        # router can resolve follow-ups like "in 3 lines" / "the second one" against context.
-        intent = await _classify_intent(message, tenant_id, llm_id or None, history=messages[:-1])
+        # router can resolve follow-ups like "in 3 lines" / "the second one" against context, plus
+        # the real file names so it can tell whether the user scoped the request to specific files.
+        intent = await _classify_intent(message, tenant_id, llm_id or None, history=messages[:-1], file_names=doc_names)
+
+        # Map the router's file-scope decision to real document ids. Only names that exactly match a
+        # real project file count; an empty/unmatched scope means "all files" (never silently narrow).
+        scope_files = [f for f in (intent.get("scope_files") or []) if f in doc_names]
+        scope_doc_ids = [did for did, n in project_docs if n in scope_files]
+        all_doc_ids = [did for did, _ in project_docs]
 
         _rag_log.info(
-            "[RAG] router session=%s is_greeting=%s needs_broad_context=%s wants_file_list=%s needs_agent=%s original_query=%r%s",
-            session_id, intent["is_greeting"], intent["needs_broad_context"], intent["wants_file_list"], intent.get("needs_agent"), message,
+            "[RAG] router session=%s is_greeting=%s needs_broad_context=%s wants_file_list=%s needs_agent=%s scope_files=%s original_query=%r%s",
+            session_id, intent["is_greeting"], intent["needs_broad_context"], intent["wants_file_list"], intent.get("needs_agent"), scope_files, message,
             "" if intent["is_greeting"] or intent["retrieval_query"] == message
             else f" rewritten_query={intent['retrieval_query']!r}",
         )
@@ -549,11 +717,12 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
                     names.extend(d.name for d in DocumentService.query(kb_id=kid, status="1"))
                 except Exception:
                     continue
-            if names:
-                bullet_list = "\n".join(f"- {n}" for n in names)
-                reply = f"The following file{'s are' if len(names) != 1 else ' is'} uploaded to this project:\n\n{bullet_list}"
-            else:
-                reply = "No files have been uploaded to this project yet."
+            # Compose the reply intelligently: the answer must directly address whatever the user
+            # actually asked (how many files? is there only one? are there any others? what are their
+            # names?) in a natural, human way — not a fixed template. The file names come from the
+            # authoritative DB list, so nothing is invented; the LLM only phrases the answer around
+            # them and the user's exact question. Deterministic fallback if the LLM call fails.
+            reply = await _compose_file_list_reply(message, names, tenant_id, llm_id or None)
             yield f"data: {json.dumps({'type': 'delta', 'content': reply})}\n\n"
             messages.append({"role": "assistant", "content": reply, "reference": {}})
             ConversationService.update_by_id(session_id, {"message": messages})
@@ -625,15 +794,12 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
             vector_similarity_weight = base_vector_weight
             top_k = max(base_top_k, 60)
             page_size = 60
-            # Cross-encoder reranking is DISABLED for broad-context requests. The reranker's
-            # value is precision-ordering the top-10 for a *specific* question; a summary/"list
-            # all" request already takes a wide representative slice with threshold 0, so rerank
-            # ordering adds ~nothing — but its cost scales with chunk count, and on a CPU-only
-            # host cross-encoding 60 chunks (~16k tokens) measured ~30 MINUTES, stalling the
-            # request until the browser dropped it ("Failed to fetch") and starving the health
-            # check into flagging the container unhealthy. Normal 12-chunk questions keep
-            # reranking (seconds, and there precision genuinely matters).
-            request_rerank_id = ""
+            # Cross-encoder reranking is now ENABLED for broad-context requests too. It was
+            # previously disabled because reranking 60 chunks on a CPU-only host measured ~30
+            # minutes; with the reranker running on the GPU (FlagEmbedding fp16 on CUDA) it costs a
+            # few seconds, and it meaningfully improves which chunks lead each document's slice in a
+            # summary/comparison. Falls back safely to no rerank if no rerank model is configured.
+            request_rerank_id = rerank_id
         else:
             similarity_threshold = base_similarity_threshold
             vector_similarity_weight = base_vector_weight
@@ -650,6 +816,29 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
             "chat_id": llm_id or None,
             "kb_ids": kb_ids,
         }
+
+        # Scope retrieval to the specific file(s) the user named (router → scope_files → ids). If they
+        # referred to the files generally, scope_doc_ids is empty and we search across all files.
+        if scope_doc_ids:
+            search_config["doc_ids"] = scope_doc_ids
+        # Guarantee per-file coverage for broad multi-file requests (summaries / comparisons across
+        # all or several files): top up any in-scope file that the global top-N under-represents, so
+        # a file whose chunks don't rank against the query (e.g. a spreadsheet vs. "summarize") can't
+        # be silently dropped. Only engages with 2+ files in scope; single-file stays untouched.
+        _balance_ids = scope_doc_ids or all_doc_ids
+        if intent["needs_broad_context"] and len(_balance_ids) >= 2:
+            search_config["balance_docs"] = True
+            search_config["balance_doc_ids"] = _balance_ids
+            search_config["per_doc_chunks"] = 4
+            # Give the answer enough output budget to cover EVERY file: a per-file section for many
+            # files needs more tokens than a single lookup, or the model runs out and omits the last
+            # files. Scale with the number of files, capped so we never exceed the model's context.
+            search_config["answer_max_tokens"] = min(8000, 1500 + 900 * len(_balance_ids))
+        _rag_log.info(
+            "[RAG] retrieval-config session=%s broad=%s page_size=%s top_k=%s rerank=%s balance_docs=%s scope=%d/%d files",
+            session_id, intent["needs_broad_context"], page_size, top_k, bool(request_rerank_id),
+            bool(search_config.get("balance_docs")), len(scope_doc_ids), len(all_doc_ids),
+        )
 
         full_answer = ""
         references = []
@@ -693,10 +882,13 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
                     "page_size": 60,
                     "similarity_threshold": 0.0,
                     "vector_similarity_weight": base_vector_weight,
-                    "rerank_id": "",
+                    "rerank_id": rerank_id,
                     "chat_id": llm_id or None,
                     "kb_ids": kb_ids,
                 }
+                # Keep any file scoping the user asked for on the corrective retry too.
+                if scope_doc_ids:
+                    wide_config["doc_ids"] = scope_doc_ids
                 wide_answer, wide_refs = "", references
                 async for chunk in async_ask(retrieval_query, kb_ids, tenant_id, chat_llm_name=llm_id or None, search_config=wide_config):
                     if not isinstance(chunk, dict):
@@ -781,6 +973,12 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
                 _rag_log.info("[RAG] verifier=good session=%s", session_id)
         except Exception:
             logging.getLogger(__name__).warning("Verifier step failed — keeping original answer", exc_info=True)
+
+        # Deterministic source-attribution guard: keep the prompt's per-file "(filename)" tags when
+        # the context spans 2+ files; strip them when only one file is involved (redundant noise the
+        # LLM can't reliably suppress on its own). Runs before references is dropped below so the
+        # context file set is still available.
+        full_answer = _enforce_source_attribution(full_answer, references)
 
         if not intent["needs_broad_context"] and "[ID:" not in full_answer:
             references = {}

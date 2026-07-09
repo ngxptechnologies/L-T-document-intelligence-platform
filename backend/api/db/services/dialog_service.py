@@ -1629,6 +1629,67 @@ async def _stream_with_think_delta(stream_iter, min_tokens: int = 16):
         state.pending_after_close = ""
 
 
+async def _balance_document_coverage(kbinfos, retriever, question, embd_mdl, tenant_ids, kb_ids,
+                                     scope_doc_ids, per_doc, vector_similarity_weight,
+                                     rerank_mdl, rank_feature, trace_id):
+    """Ensure every in-scope document contributes at least `per_doc` chunks to the retrieval result.
+
+    For each scoped document that is under-represented in the current chunk set, run a small
+    document-scoped retrieval (threshold 0, so it returns that document's best chunks even if they
+    score low globally) and merge the new chunks in, de-duplicated. Rebuilds doc_aggs to reflect
+    every document now present. Any per-document failure is skipped, never fatal. No-op for a single
+    document.
+    """
+    scope_doc_ids = [d for d in dict.fromkeys(scope_doc_ids or []) if d]
+    if len(scope_doc_ids) < 2:
+        return kbinfos
+
+    def _cid(ck):
+        return ck.get("chunk_id") or ck.get("id")
+
+    counts = {}
+    seen = set()
+    for ck in kbinfos.get("chunks", []):
+        counts[ck.get("doc_id")] = counts.get(ck.get("doc_id"), 0) + 1
+        seen.add(_cid(ck))
+
+    for doc_id in scope_doc_ids:
+        if counts.get(doc_id, 0) >= per_doc:
+            continue
+        try:
+            sub = await retriever.retrieval(
+                question=question, embd_mdl=embd_mdl, tenant_ids=tenant_ids, kb_ids=kb_ids,
+                page=1, page_size=per_doc, similarity_threshold=0.0,
+                vector_similarity_weight=vector_similarity_weight, top=max(per_doc, 30),
+                doc_ids=[doc_id], aggs=False, rerank_mdl=rerank_mdl,
+                rank_feature=rank_feature, trace_id=trace_id,
+            )
+        except Exception:
+            logging.warning("balance_docs: per-document retrieval failed for doc %s", doc_id, exc_info=True)
+            continue
+        for ck in sub.get("chunks", []):
+            cid = _cid(ck)
+            if cid in seen:
+                continue
+            # insert_citations (downstream) reads content_ltks; guarantee the key exists.
+            ck.setdefault("content_ltks", ck.get("content", "") or "")
+            seen.add(cid)
+            kbinfos.setdefault("chunks", []).append(ck)
+            counts[doc_id] = counts.get(doc_id, 0) + 1
+
+    aggs = {}
+    for ck in kbinfos.get("chunks", []):
+        did = ck.get("doc_id")
+        if not did:
+            continue
+        if did not in aggs:
+            aggs[did] = {"doc_id": did, "doc_name": ck.get("docnm_kwd") or ck.get("document_name") or "", "count": 0}
+        aggs[did]["count"] += 1
+    if aggs:
+        kbinfos["doc_aggs"] = list(aggs.values())
+    return kbinfos
+
+
 async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_config={}, search_id=None):
     doc_ids = search_config.get("doc_ids", [])
     rerank_mdl = None
@@ -1709,6 +1770,24 @@ async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_conf
         rank_feature=label_question(question, kbs),
         trace_id=search_id,
     )
+
+    # Guaranteed multi-document coverage (additive; only when the caller opts in via
+    # search_config["balance_docs"]). A single global top-N retrieval can return ZERO chunks for a
+    # document whose content doesn't rank against the query — e.g. a tabular spreadsheet vs. a
+    # "summarize all the files" request — so that file silently vanishes from the answer. When
+    # balancing is requested, top up every in-scope document that is under-represented with its own
+    # small per-document retrieval, so a summary/comparison across all files can't omit one.
+    if search_config.get("balance_docs"):
+        scope_doc_ids = search_config.get("balance_doc_ids") or doc_ids or [
+            d.get("doc_id") for d in kbinfos.get("doc_aggs", []) if d.get("doc_id")
+        ]
+        kbinfos = await _balance_document_coverage(
+            kbinfos, retriever, question, embd_mdl, tenant_ids, kb_ids, scope_doc_ids,
+            per_doc=int(search_config.get("per_doc_chunks", 3)),
+            vector_similarity_weight=vector_similarity_weight,
+            rerank_mdl=rerank_mdl, rank_feature=label_question(question, kbs), trace_id=search_id,
+        )
+
     if include_reference_metadata:
         logging.debug(
             "reference_metadata enrichment enabled for async_ask: chunk_count=%d metadata_fields=%s",
@@ -1743,7 +1822,17 @@ async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_conf
         refs["chunks"] = chunks_format(refs)
         return {"answer": answer, "reference": refs}
 
-    stream_iter = chat_mdl.async_chat_streamly_delta(sys_prompt, msg, {"temperature": 0.1})
+    gen_conf = {"temperature": 0.1}
+    # Allow the caller to raise the output-token ceiling. A summary that must cover MANY files needs
+    # a longer answer than a single lookup; without this the model can run out of output tokens after
+    # the first couple of files and silently omit the rest.
+    _ans_max = search_config.get("answer_max_tokens")
+    if _ans_max:
+        try:
+            gen_conf["max_tokens"] = int(_ans_max)
+        except (TypeError, ValueError):
+            pass
+    stream_iter = chat_mdl.async_chat_streamly_delta(sys_prompt, msg, gen_conf)
     last_state = None
     async for kind, value, state in _stream_with_think_delta(stream_iter):
         last_state = state

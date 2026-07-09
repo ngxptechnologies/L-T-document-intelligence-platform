@@ -39,9 +39,11 @@ _VERIFIER_PROMPT = (
     "excerpts, and an answer model wrote a DRAFT. You see the user's request, the context, and the "
     "draft. You must catch four failure types before the user sees them.\n\n"
     "CHECK THESE (reason silently, then output JSON):\n"
-    "1. RELEVANCE — does the draft actually answer what the user asked (the real intent, including any "
-    "follow-up meaning)? A draft that answers a different question, or returns a greeting/file-list when "
-    "the user wanted content, is BAD.\n"
+    "1. RELEVANCE & COMPLETENESS — does the draft actually answer what the user asked (the real intent, "
+    "including any follow-up meaning)? First restate to yourself what the user is really asking. If the "
+    "question has SEVERAL parts or sub-questions, the draft must address EVERY part — answering only some "
+    "is BAD. A draft that answers a different question, or returns a greeting/file-list when the user "
+    "wanted content, is BAD.\n"
     "2. FORMAT/LENGTH — did the user ask for a specific form ('in 3 lines', 'two paragraphs', 'briefly', "
     "'as a table', 'in detail')? If so, the draft MUST match it. A 3-line request answered with 8 "
     "paragraphs is BAD. If no format was requested, don't penalize.\n"
@@ -49,8 +51,15 @@ _VERIFIER_PROMPT = (
     "CONTEXT? If the draft invents facts not in the context, it is BAD (hallucination).\n"
     "4. HONEST DECLINE — if the CONTEXT does not contain the answer (topic not in the documents), the draft "
     "should say so, NOT fabricate. A fabricated answer to an out-of-scope question is BAD. A correct, "
-    "graceful 'not covered in your documents' is GOOD.\n\n"
-    "Be fair: minor wording/style differences are GOOD. Only flag BAD for a real problem in 1–4. "
+    "graceful 'not covered in your documents' is GOOD.\n"
+    "5. MULTI-FILE COVERAGE — the CONTEXT excerpts are each prefixed with their source file name in "
+    "square brackets, e.g. '[contract.pdf]'. If the user asked about ALL of their files/documents "
+    "generally (a summary/overview of 'the files', 'the documents', 'everything uploaded' — NOT one "
+    "specifically named file) AND the context contains excerpts from MORE THAN ONE distinct file, then "
+    "the draft MUST reflect content from EVERY one of those files. If it covers only one file's content "
+    "while the context clearly holds others, it is BAD. (When the user named a single specific file, or "
+    "the context has only one file, this check does not apply.)\n\n"
+    "Be fair: minor wording/style differences are GOOD. Only flag BAD for a real problem in 1–5. "
     "Greetings and genuine 'not covered' replies are GOOD.\n\n"
     "OUTPUT — ONLY this single-line JSON, no markdown/code fences/commentary:\n"
     '{"verdict": "good"|"bad", "feedback": "<if bad: one concise instruction telling the answer model '
@@ -66,7 +75,14 @@ _VERIFIER_PROMPT = (
     'knowledge — tell the user it is not covered and invite a question about their files."}\n'
     'Request: "tell me about the files" | Draft: a bullet list of file names only → '
     '{"verdict":"bad","feedback":"The user wants the CONTENT/subjects of the documents, not just file '
-    'names; describe what the documents are about using the context."}'
+    'names; describe what the documents are about using the context."}\n'
+    'Request: "give the summary of the uploaded files" | Context: excerpts from [A.pdf] and [B.pdf] | '
+    'Draft: covers only A.pdf content → '
+    '{"verdict":"bad","feedback":"The user asked about ALL uploaded files but the answer covers only '
+    'A.pdf. Include the content of B.pdf as well, with each section attributed to its source file."}\n'
+    'Request: "summarize construction-doc.pdf" | Context: excerpts from [construction-doc.pdf] and '
+    '[B.pdf] | Draft: summarizes only construction-doc.pdf → '
+    '{"verdict":"good","feedback":""}'
 )
 
 

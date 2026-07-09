@@ -261,11 +261,16 @@ export default function ChatPage() {
           return copy
         })
       },
-      (_full, refs) => {
+      (full, refs) => {
         setStreaming(false)
+        // Prefer the server's final answer over the accumulated stream deltas. The backend applies
+        // post-stream corrections to it — Verifier regeneration, corrective re-retrieval (CRAG-lite),
+        // and the deterministic source-attribution guard — so the streamed draft can differ from the
+        // authoritative final. Fall back to the streamed text only if the final is empty.
+        const finalContent = (full && full.trim()) ? full : assistantContent
         setMessages((prev) => {
           const copy = [...prev]
-          copy[assistantIdx] = { role: 'assistant', content: assistantContent, _refs: refs }
+          copy[assistantIdx] = { role: 'assistant', content: finalContent, _refs: refs }
           return copy
         })
         qc.invalidateQueries({ queryKey: ['sessions'] })

@@ -125,7 +125,46 @@ def message_fit_in(msg, max_length=4000):
     return count(), msg
 
 
+def _interleave_chunks_by_document(chunks):
+    """Round-robin chunks across their source documents, preserving each document's internal order.
+
+    Retrieval returns chunks ordered by relevance score. When one document scores higher across the
+    board (e.g. a dense contract vs. a technical manual), the top of that list is dominated by a
+    single file — so a token-budget truncation downstream keeps only that file's chunks and a
+    "summarize all the uploaded files" answer silently covers just one file. Interleaving by
+    document makes the surviving prefix a balanced sample across every file. Single-document inputs
+    are returned unchanged.
+    """
+    from collections import OrderedDict
+    buckets = OrderedDict()
+    for ck in chunks:
+        key = get_value(ck, "docnm_kwd", "document_name") or ""
+        buckets.setdefault(key, []).append(ck)
+    if len(buckets) <= 1:
+        return chunks
+    from itertools import zip_longest
+    _SENTINEL = object()
+    interleaved = []
+    for row in zip_longest(*buckets.values(), fillvalue=_SENTINEL):
+        for ck in row:
+            if ck is not _SENTINEL:
+                interleaved.append(ck)
+    return interleaved
+
+
 def kb_prompt(kbinfos, max_tokens, hash_id=False):
+    # If the retrieved chunks won't all fit in the answer model's context, the loop below truncates
+    # them. Truncating relevance-ordered chunks can drop every chunk of a lower-scoring document,
+    # which made multi-file summaries cover only one file. So, only when truncation will actually
+    # happen AND more than one document is present, re-order the chunks round-robin by document
+    # first, so the surviving prefix stays balanced across all files. Answers that fit entirely are
+    # left in their original relevance/rerank order (no behavior change for the common case).
+    _contents = [get_value(ck, "content", "content_with_weight") or "" for ck in kbinfos["chunks"]]
+    _total_tokens = sum(num_tokens_from_string(c) for c in _contents if c)
+    _doc_names = {(get_value(ck, "docnm_kwd", "document_name") or "") for ck in kbinfos["chunks"]}
+    if _total_tokens > max_tokens * 0.97 and len(_doc_names) > 1:
+        kbinfos = {**kbinfos, "chunks": _interleave_chunks_by_document(kbinfos["chunks"])}
+
     knowledges = [get_value(ck, "content", "content_with_weight") for ck in kbinfos["chunks"]]
     kwlg_len = len(knowledges)
     used_token_count = 0
