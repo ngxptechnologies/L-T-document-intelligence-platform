@@ -578,28 +578,42 @@ def _context_doc_names(references) -> set:
     return names
 
 
-def _enforce_source_attribution(answer: str, references) -> str:
+def _iter_stream_chunks(text: str, size: int = 60):
+    """Yield a string in small word-boundary chunks, for streaming a finished answer to the UI with
+    a natural typed-out reveal (instead of one big blob)."""
+    if not text:
+        return
+    buf = ""
+    for word in text.split(" "):
+        buf = word if not buf else buf + " " + word
+        if len(buf) >= size:
+            yield buf + " "
+            buf = ""
+    if buf:
+        yield buf
+
+
+def _enforce_source_attribution(answer: str, references, project_doc_names=None) -> str:
     """Deterministic guard over the "(filename)" source attributions the answer prompt adds.
 
-    The answer prompt (rag/prompts/ask_summary.md, Rule 9) tags each point/section with its source
-    file name ONLY when the retrieved context spans MORE THAN ONE file, so the user can see where
-    each part came from. That per-segment placement can only be done by the LLM — this pipeline
-    emits no [ID:n] citation markers to map answer text back to a chunk deterministically — so we
-    keep the model's attributions when the context genuinely spans 2+ files.
-
-    But an LLM can't be trusted to reliably SUPPRESS attribution when only one file is involved
-    (observed: it tags every bullet with the single file name = redundant noise). That half IS
-    deterministic, so we enforce it in code: when the context has 0 or 1 distinct file, strip every
-    "(<known file name>)" parenthetical from the answer. Only exact known file names are removed, so
-    legitimate parentheticals (e.g. "(GCC 9.12)", "(see clause 4.5)") are never touched.
+    The answer prompt (rag/prompts/ask_summary.md, Rule 9) tags points/sections with their source
+    file name. Whether that tag is wanted depends on how many files the PROJECT has, not how many
+    the single answer happened to use:
+      - MULTI-FILE project → KEEP the tags. Even when one answer draws from just one file, the user
+        wants to know WHICH of their files it came from. (This is what the user asked for.)
+      - SINGLE-FILE project → STRIP the tags; naming the only file on every point is redundant noise.
+    An LLM can't reliably make this call itself, so we enforce it here. Only exact known file names
+    are removed, so legitimate parentheticals (e.g. "(GCC 9.12)", "(see clause 4.5)") are untouched.
     Fully additive and safe: on any unexpected shape it returns the answer unchanged.
     """
     try:
-        files = _context_doc_names(references)
-        if len(files) >= 2:
-            return answer  # genuine multi-file context — trust the prompt's per-section attribution
+        project_names = {(n or "").strip() for n in (project_doc_names or []) if (n or "").strip()}
+        if len(project_names) >= 2:
+            return answer  # multi-file project — keep the per-file attribution the user wants
+        # Single-file project (or unknown): strip redundant "(filename)" tags the model may have added.
+        names = project_names | _context_doc_names(references)
         import re as _re
-        for f in files:  # 0 or 1 file → remove redundant "(filename)" tags the model may have added
+        for f in names:
             answer = _re.sub(r"[ \t]*\(" + _re.escape(f) + r"\)", "", answer)
         return answer
     except Exception:
@@ -834,35 +848,31 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
             # files needs more tokens than a single lookup, or the model runs out and omits the last
             # files. Scale with the number of files, capped so we never exceed the model's context.
             search_config["answer_max_tokens"] = min(8000, 1500 + 900 * len(_balance_ids))
+        # Floor on output length for every answer, so a long detailed reply isn't cut off mid-way
+        # (a truncated draft otherwise trips the Verifier into an avoidable regeneration).
+        search_config.setdefault("answer_max_tokens", 4000)
         _rag_log.info(
             "[RAG] retrieval-config session=%s broad=%s page_size=%s top_k=%s rerank=%s balance_docs=%s scope=%d/%d files",
             session_id, intent["needs_broad_context"], page_size, top_k, bool(request_rerank_id),
             bool(search_config.get("balance_docs")), len(scope_doc_ids), len(all_doc_ids),
         )
 
+        # Generate the draft WITHOUT streaming it to the UI yet. The answer can still change below —
+        # CRAG-lite recall recovery and the Verifier's single regeneration may replace it — and
+        # streaming the draft live would make the user watch a first answer get swapped for a second
+        # (jarring, and the swap sometimes dropped the file-name attribution). So we buffer the draft
+        # here and stream ONLY the final, settled answer to the UI further down.
         full_answer = ""
         references = []
-        think_filter = _ThinkFilter()  # hide any <think>...</think> reasoning from the UI stream
         async for chunk in async_ask(retrieval_query, kb_ids, tenant_id, chat_llm_name=llm_id or None, search_config=search_config):
             if not isinstance(chunk, dict):
                 continue
-            delta = chunk.get("answer", "")
-            is_final = chunk.get("final", False)
-            if delta:
-                full_answer += delta
-                visible = think_filter.feed(delta)
-                if visible:
-                    yield f"data: {json.dumps({'type': 'delta', 'content': visible})}\n\n"
-                    await asyncio.sleep(0)
+            if chunk.get("answer"):
+                full_answer += chunk["answer"]
             if "reference" in chunk and chunk["reference"]:
                 references = chunk["reference"]
-            if is_final:
+            if chunk.get("final"):
                 break
-        # Emit any tail the filter was still holding, then work with a thinking-free answer for
-        # the citation check, history, and the final 'done' payload.
-        tail = think_filter.flush()
-        if tail:
-            yield f"data: {json.dumps({'type': 'delta', 'content': tail})}\n\n"
         full_answer = _strip_think(full_answer)
 
         # ── Corrective re-retrieval (CRAG-lite) for recall gaps ───────────────────────────────
@@ -974,14 +984,21 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
         except Exception:
             logging.getLogger(__name__).warning("Verifier step failed — keeping original answer", exc_info=True)
 
-        # Deterministic source-attribution guard: keep the prompt's per-file "(filename)" tags when
-        # the context spans 2+ files; strip them when only one file is involved (redundant noise the
-        # LLM can't reliably suppress on its own). Runs before references is dropped below so the
-        # context file set is still available.
-        full_answer = _enforce_source_attribution(full_answer, references)
+        # Deterministic source-attribution guard: keep the prompt's per-file "(filename)" tags
+        # whenever the PROJECT contains more than one file — so the user always sees which of their
+        # files an answer came from, even when this particular answer used only one of them. Only a
+        # single-file project strips the tags (there it is redundant noise). Keys off the real
+        # project file list, not the per-answer retrieved context.
+        full_answer = _enforce_source_attribution(full_answer, references, doc_names)
 
         if not intent["needs_broad_context"] and "[ID:" not in full_answer:
             references = {}
+
+        # Stream ONLY the final, settled answer to the UI now (in chunks, for a natural reveal). The
+        # user never sees a draft get replaced — the answer they watch appear is the final one.
+        for piece in _iter_stream_chunks(full_answer):
+            yield f"data: {json.dumps({'type': 'delta', 'content': piece})}\n\n"
+            await asyncio.sleep(0)
 
         clean_refs = _fmt_references(references)
         messages.append({"role": "assistant", "content": full_answer, "reference": references})
