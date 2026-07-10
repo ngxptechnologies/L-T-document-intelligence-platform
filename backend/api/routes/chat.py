@@ -103,7 +103,8 @@ _INTENT_ROUTER_PROMPT = (
     '{"is_greeting": bool, "reply": "<string, only if is_greeting else empty>", '
     '"retrieval_query": "<self-contained query, empty if is_greeting or wants_file_list>", '
     '"needs_broad_context": bool, "wants_file_list": bool, "needs_agent": bool, '
-    '"scope_files": ["<exact file name(s) the user is specifically asking about; [] if all/none>"]}\n\n"'
+    '"scope_files": ["<exact file name(s) the user is specifically asking about; [] if all/none>"], '
+    '"needs_clarification": bool, "clarification": "<if needs_clarification: one friendly question asking the user to clarify; else empty>"}\n\n"'
     "REASON THROUGH THESE STEPS (silently), then emit the JSON:\n\n"
     "1) is_greeting — true for pure social talk OR questions about the ASSISTANT ITSELF (not the "
     "documents): greetings ('hi', 'hello', 'good morning', 'how are you', 'thanks', 'bye') AND "
@@ -163,7 +164,20 @@ _INTENT_ROUTER_PROMPT = (
     "documents', 'all files', 'summarize everything', or just a topic) → scope_files = [] (meaning ALL "
     "files; never guess a single file when they meant all).\n"
     "   - For a COMPARE request over two named files, put BOTH names in scope_files.\n"
-    "   - Copy names EXACTLY from the provided list; never invent a name. If unsure, use []."
+    "   - Copy names EXACTLY from the provided list; never invent a name. If unsure, use [].\n\n"
+    "7) needs_clarification — set TRUE only when the user's request is genuinely INCOMPLETE or "
+    "AMBIGUOUS and the conversation so far does NOT resolve it, so answering would mean GUESSING what "
+    "they mean. Classic cases: a dangling/cut-off request with no object ('tell details of', "
+    "'explain', 'what about', 'give me the', 'show me', 'and?'); a pronoun ('that', 'it', 'those') "
+    "with nothing in the history to point to; or a request naming something that clearly isn't in the "
+    "files. When TRUE: write 'clarification' as ONE short, warm, POLITE question asking the user to "
+    "specify what they want (offer helpful options when natural — e.g. which file, or which topic) — "
+    "and set is_greeting=false, retrieval_query=\"\", scope_files=[], needs_broad_context=false, "
+    "wants_file_list=false, needs_agent=false. DO NOT ask for clarification when the request is "
+    "reasonably answerable: a general 'summarize the files' / 'what is this about' is CLEAR (it means "
+    "ALL files, not ambiguous); a short follow-up the history resolves ('in 3 lines', 'the second "
+    "one') is CLEAR. When in doubt and you could give a useful answer, PREFER answering "
+    "(needs_clarification=false). Never use clarification to dodge a hard-but-answerable question.\n"
     "FEW-SHOT (illustrative only — reason generically, do not memorize these):\n"
     'History: [assistant summarized the files] | User: "in 3 lines" → '
     '{"is_greeting":false,"reply":"","retrieval_query":"Summarize the uploaded documents in 3 lines",'
@@ -194,7 +208,15 @@ _INTENT_ROUTER_PROMPT = (
     '"needs_broad_context":true,"wants_file_list":false,"needs_agent":true,"scope_files":[]}\n'
     'History: [assistant explained clause A] | User: "does the other document agree with that?" → '
     '{"is_greeting":false,"reply":"","retrieval_query":"Do the documents agree on <the point from clause A>?",'
-    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":true,"scope_files":[]}'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":true,"scope_files":[],"needs_clarification":false,"clarification":""}\n'
+    'User (no prior relevant turn): "tell details of" → {"is_greeting":false,"reply":"","retrieval_query":"",'
+    '"needs_broad_context":false,"wants_file_list":false,"needs_agent":false,"scope_files":[],"needs_clarification":true,'
+    '"clarification":"I\'d be glad to help! Could you let me know what you\'d like details of — a specific topic, or one of your uploaded files?"}\n'
+    'User: "explain" → {"is_greeting":false,"reply":"","retrieval_query":"","needs_broad_context":false,'
+    '"wants_file_list":false,"needs_agent":false,"scope_files":[],"needs_clarification":true,'
+    '"clarification":"Sure — what would you like me to explain? Let me know the topic or the file you have in mind."}\n'
+    'User: "summarize the files" → {"is_greeting":false,"reply":"","retrieval_query":"Summarize the content of every uploaded document, covering each file",'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":false,"scope_files":[],"needs_clarification":false,"clarification":""}'
 )
 
 
@@ -209,7 +231,7 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None, his
     fallback = {
         "is_greeting": False, "reply": "", "retrieval_query": message,
         "needs_broad_context": False, "wants_file_list": False, "needs_agent": False,
-        "scope_files": [],
+        "scope_files": [], "needs_clarification": False, "clarification": "",
     }
     try:
         from api.db.services.llm_service import LLMBundle
@@ -256,6 +278,8 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None, his
             "wants_file_list": wants_file_list,
             "needs_agent": bool(parsed.get("needs_agent")),
             "scope_files": scope_files,
+            "needs_clarification": bool(parsed.get("needs_clarification")),
+            "clarification": str(parsed.get("clarification") or ""),
         }
     except Exception:
         import logging
@@ -704,14 +728,30 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
         all_doc_ids = [did for did, _ in project_docs]
 
         _rag_log.info(
-            "[RAG] router session=%s is_greeting=%s needs_broad_context=%s wants_file_list=%s needs_agent=%s scope_files=%s original_query=%r%s",
-            session_id, intent["is_greeting"], intent["needs_broad_context"], intent["wants_file_list"], intent.get("needs_agent"), scope_files, message,
+            "[RAG] router session=%s is_greeting=%s needs_clarification=%s needs_broad_context=%s wants_file_list=%s needs_agent=%s scope_files=%s original_query=%r%s",
+            session_id, intent["is_greeting"], intent.get("needs_clarification"), intent["needs_broad_context"], intent["wants_file_list"], intent.get("needs_agent"), scope_files, message,
             "" if intent["is_greeting"] or intent["retrieval_query"] == message
             else f" rewritten_query={intent['retrieval_query']!r}",
         )
 
         if intent["is_greeting"] and intent["reply"].strip():
             reply = intent["reply"].strip()
+            yield f"data: {json.dumps({'type': 'delta', 'content': reply})}\n\n"
+            messages.append({"role": "assistant", "content": reply, "reference": {}})
+            ConversationService.update_by_id(session_id, {"message": messages})
+            yield f"data: {json.dumps({'type': 'done', 'answer': reply, 'references': _fmt_references({})})}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        # Ask-before-answering: if the request is genuinely incomplete or ambiguous (the router set
+        # needs_clarification), reply with ONE friendly clarifying question and stop — do NOT run
+        # retrieval or generate a guessed answer. This mirrors the greeting short-circuit and is fully
+        # additive: when the query is clear, needs_clarification is false and the normal RAG path runs
+        # unchanged. Guarded by a non-empty clarification string so a mis-set flag can't send an empty
+        # reply (falls through to normal handling in that case).
+        if intent.get("needs_clarification") and intent.get("clarification", "").strip():
+            reply = intent["clarification"].strip()
+            _rag_log.info("[RAG] clarification session=%s asked=%r", session_id, reply[:160])
             yield f"data: {json.dumps({'type': 'delta', 'content': reply})}\n\n"
             messages.append({"role": "assistant", "content": reply, "reference": {}})
             ConversationService.update_by_id(session_id, {"message": messages})
