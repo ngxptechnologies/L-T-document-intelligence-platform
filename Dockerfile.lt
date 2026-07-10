@@ -59,6 +59,28 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     pip uninstall -y onnxruntime onnxruntime-gpu && \
     uv pip install --system onnxruntime-gpu==1.23.2
 
+# ── Optional: voice (Speech-to-Text + Text-to-Speech) ─────────────────────────
+# OFF by default so the base image is completely unchanged for anyone not using voice. Enable with:
+#     docker build --build-arg INSTALL_VOICE=true ...
+# Installs ffmpeg (to decode browser recordings) + the STT/TTS wheels (qwen-asr/Qwen3-ASR + Piper)
+# and pre-downloads the Piper voice. The Qwen3-ASR weights download from Hugging Face on first use.
+# TTS uses Piper — it has no transformers dependency, so it installs cleanly alongside qwen-asr.
+ARG INSTALL_VOICE=false
+ENV PIPER_DATA_DIR=/app/piper_voices
+COPY backend/requirements-voice.txt ./backend/requirements-voice.txt
+RUN --mount=type=cache,target=/root/.cache/uv \
+    if [ "$INSTALL_VOICE" = "true" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends ffmpeg && \
+        rm -rf /var/lib/apt/lists/* && \
+        uv pip install --system -r ./backend/requirements-voice.txt && \
+        mkdir -p "$PIPER_DATA_DIR" && \
+        PV=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium && \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_US-lessac-medium.onnx"      "$PV/en_US-lessac-medium.onnx" && \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_US-lessac-medium.onnx.json" "$PV/en_US-lessac-medium.onnx.json" ; \
+    else \
+        echo "Skipping voice deps (build with --build-arg INSTALL_VOICE=true to enable voice)"; \
+    fi
+
 # rag_tokenizer.py (used for every document, not just one file type) calls nltk's word_tokenize/
 # lemmatizer at chunking time — without these downloaded ahead of time, every upload failed with
 # "Resource punkt_tab not found" the first time chunking ran inside the container. This mirrors

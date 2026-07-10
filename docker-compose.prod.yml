@@ -125,6 +125,11 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.lt
+      # Voice chat (Qwen3-ASR STT + Piper TTS) is baked into the backend image. Set to "false" to
+      # build a lighter image without the voice packages (the /voice endpoints then report
+      # unavailable and the mic button hides — the rest of the app is unaffected).
+      args:
+        INSTALL_VOICE: "true"
     container_name: lt_backend
     env_file:
       - backend/.env

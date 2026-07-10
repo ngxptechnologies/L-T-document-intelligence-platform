@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeRaw from 'rehype-raw'   // render inline HTML like <br> (used inside markdown table cells)
 import { chatApi, ChatSession, Message, References } from '@/api/chat'
+import { voiceApi } from '@/api/voice'
 import { getErrorMessage } from '@/api/client'
 import { useAuthStore } from '@/store/auth'
 import Layout from '@/components/Layout'
@@ -177,6 +178,20 @@ export default function ChatPage() {
   const [renameValue, setRenameValue] = useState('')
   const [activeSession, setActiveSession] = useState<string | null>(sessionId ?? null)
 
+  // ── Voice (STT + TTS) — additive; never changes the chat pipeline ──────────
+  const [voiceAvailable, setVoiceAvailable] = useState(false)
+  const [recording, setRecording] = useState(false)
+  const [transcribing, setTranscribing] = useState(false)
+  const [speaking, setSpeaking] = useState(false)
+  const [recordSecs, setRecordSecs] = useState(0)
+  const [voiceError, setVoiceError] = useState('')
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const audioChunksRef = useRef<Blob[]>([])
+  const micStreamRef = useRef<MediaStream | null>(null)
+  const recordTimerRef = useRef<number | null>(null)
+  const recordCancelledRef = useRef(false)
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null)
+
   // All sessions — filter to this project on client side
   const { data: allSessions = [] } = useQuery({
     queryKey: ['sessions'],
@@ -208,6 +223,18 @@ export default function ChatPage() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, streaming])
 
+  // Detect whether the backend has voice (STT/TTS) available — controls whether the mic shows.
+  useEffect(() => {
+    let cancelled = false
+    voiceApi.status()
+      .then((s) => { if (!cancelled) setVoiceAvailable(!!s.available) })
+      .catch(() => { if (!cancelled) setVoiceAvailable(false) })
+    return () => { cancelled = true }
+  }, [])
+
+  // Clean up mic + audio on unmount.
+  useEffect(() => () => { releaseMic(); stopSpeaking() }, [])   // eslint-disable-line react-hooks/exhaustive-deps
+
   const newSessionMutation = useMutation({
     mutationFn: () => chatApi.createSession(projectId!, 'New Chat'),
     onSuccess: (s) => {
@@ -238,10 +265,11 @@ export default function ChatPage() {
     },
   })
 
-  function sendMessage() {
-    if (!input.trim() || streaming || !activeSession) return
-    const text = input.trim()
-    setInput('')
+  // Core send — used by BOTH the text composer and the voice path. `speakReply` decides whether the
+  // final answer is spoken aloud (true only when the user asked by voice). The chat pipeline itself
+  // is identical in every case — voice just supplies the text and optionally speaks the result.
+  function runSend(text: string, speakReply = false) {
+    if (!text.trim() || streaming || !activeSession) return
     setStreaming(true)
 
     const userMsg: LocalMessage = { role: 'user', content: text }
@@ -274,6 +302,7 @@ export default function ChatPage() {
           return copy
         })
         qc.invalidateQueries({ queryKey: ['sessions'] })
+        if (speakReply && finalContent.trim()) speakAnswer(finalContent)
       },
       (err) => {
         setMessages((prev) => {
@@ -284,6 +313,106 @@ export default function ChatPage() {
         setStreaming(false)
       },
     )
+  }
+
+  function sendMessage() {
+    if (!input.trim() || streaming || !activeSession) return
+    const text = input.trim()
+    setInput('')
+    runSend(text, false)
+  }
+
+  // ── Voice: Text-to-Speech playback of the answer ───────────────────────────
+  function stopSpeaking() {
+    if (ttsAudioRef.current) {
+      try { ttsAudioRef.current.pause() } catch { /* ignore */ }
+      ttsAudioRef.current = null
+    }
+    setSpeaking(false)
+  }
+
+  async function speakAnswer(markdown: string) {
+    try {
+      stopSpeaking()
+      setSpeaking(true)
+      // Strip markdown so the spoken text is clean (no #, *, links, table pipes, code ticks).
+      const clean = markdown
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/[#*_`>|~]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!clean) { setSpeaking(false); return }
+      const blob = await voiceApi.synthesize(clean)
+      const url = URL.createObjectURL(blob)
+      const audio = new Audio(url)
+      ttsAudioRef.current = audio
+      audio.onended = () => { setSpeaking(false); URL.revokeObjectURL(url) }
+      audio.onerror = () => { setSpeaking(false); URL.revokeObjectURL(url) }
+      await audio.play()
+    } catch {
+      setSpeaking(false)
+    }
+  }
+
+  // ── Voice: recording (Speech-to-Text) ──────────────────────────────────────
+  function releaseMic() {
+    if (recordTimerRef.current) { clearInterval(recordTimerRef.current); recordTimerRef.current = null }
+    if (micStreamRef.current) { micStreamRef.current.getTracks().forEach((t) => t.stop()); micStreamRef.current = null }
+    mediaRecorderRef.current = null
+  }
+
+  async function startRecording() {
+    if (recording || transcribing || streaming || !activeSession) return
+    setVoiceError('')
+    stopSpeaking()
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      micStreamRef.current = stream
+      const mr = new MediaRecorder(stream)
+      audioChunksRef.current = []
+      recordCancelledRef.current = false
+      mr.ondataavailable = (e) => { if (e.data.size > 0) audioChunksRef.current.push(e.data) }
+      mr.onstop = handleRecordingStop
+      mr.start()
+      mediaRecorderRef.current = mr
+      setRecording(true)
+      setRecordSecs(0)
+      recordTimerRef.current = window.setInterval(() => setRecordSecs((s) => s + 1), 1000)
+    } catch {
+      setVoiceError('Microphone access was denied or is unavailable.')
+      releaseMic()
+    }
+  }
+
+  function stopRecording(cancel = false) {
+    recordCancelledRef.current = cancel
+    const mr = mediaRecorderRef.current
+    if (recordTimerRef.current) { clearInterval(recordTimerRef.current); recordTimerRef.current = null }
+    setRecording(false)
+    if (mr && mr.state !== 'inactive') mr.stop()   // fires handleRecordingStop
+    else releaseMic()
+  }
+
+  async function handleRecordingStop() {
+    const chunks = audioChunksRef.current
+    audioChunksRef.current = []
+    releaseMic()
+    if (recordCancelledRef.current) { recordCancelledRef.current = false; return }
+    const type = chunks[0]?.type || 'audio/webm'
+    const blob = new Blob(chunks, { type })
+    if (blob.size < 1200) { setVoiceError('That was too short — hold the mic and speak, then stop.'); return }
+    setTranscribing(true)
+    try {
+      const { text } = await voiceApi.transcribe(blob)
+      setTranscribing(false)
+      const clean = (text || '').trim()
+      if (clean.length < 1) { setVoiceError("Sorry, I couldn't catch that. Please try again."); return }
+      runSend(clean, true)   // send through the normal pipeline AND speak the reply
+    } catch (e) {
+      setTranscribing(false)
+      setVoiceError(getErrorMessage(e, 'Could not transcribe the recording.'))
+    }
   }
 
   async function handleDownloadReport(format: 'docx' | 'pdf') {
@@ -576,48 +705,126 @@ export default function ChatPage() {
 
               {/* Input area */}
               <div className="border-t border-slate-100 p-4 bg-white">
-                <div className="flex gap-2 items-end">
-                  <div className="flex-1 relative">
-                    <textarea
-                      ref={inputRef}
-                      value={input}
-                      onChange={(e) => {
-                        setInput(e.target.value)
-                        e.target.style.height = 'auto'
-                        e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`
-                      }}
-                      onKeyDown={handleKeyDown}
-                      disabled={streaming}
-                      rows={1}
-                      placeholder="Ask anything about the project documents…"
-                      className="w-full border border-slate-200 bg-slate-50 rounded-xl px-4 py-3 text-sm text-slate-900 placeholder-slate-400 resize-none focus:ring-2 focus:ring-primary-500 focus:border-transparent outline-none max-h-32 overflow-y-auto scrollbar-thin disabled:opacity-50 transition-all"
-                    />
+                {/* Speaking-aloud indicator (TTS playback of a voice answer) */}
+                {speaking && (
+                  <div className="flex items-center gap-2 mb-2 pl-1">
+                    <span className="flex items-center gap-1.5 text-xs font-medium text-primary-600">
+                      <svg className="w-3.5 h-3.5 animate-pulse" fill="currentColor" viewBox="0 0 24 24">
+                        <path d="M3 10v4a1 1 0 001 1h3l4 4V5L7 9H4a1 1 0 00-1 1zm13.5 2a4.5 4.5 0 00-2.5-4.03v8.06A4.5 4.5 0 0016.5 12z" />
+                      </svg>
+                      Speaking…
+                    </span>
+                    <button onClick={stopSpeaking} className="text-xs text-slate-400 hover:text-red-500 underline">Stop</button>
                   </div>
-                  <button
-                    onClick={streaming ? () => { cancelStreamRef.current?.(); setStreaming(false) } : sendMessage}
-                    disabled={!streaming && !input.trim()}
-                    className={`flex-shrink-0 p-3 rounded-xl transition-all shadow-sm ${
-                      streaming
-                        ? 'bg-red-500 hover:bg-red-600 text-white'
-                        : 'bg-primary-600 hover:bg-primary-700 disabled:opacity-40 text-white hover:shadow-md'
-                    }`}
-                    title={streaming ? 'Stop generation' : 'Send message'}
-                  >
-                    {streaming ? (
-                      <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-                        <rect x="6" y="6" width="12" height="12" rx="2" />
-                      </svg>
-                    ) : (
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-                      </svg>
+                )}
+
+                {recording ? (
+                  /* ── ChatGPT-style recording bar ── */
+                  <div className="flex items-center gap-3 border border-red-200 bg-red-50 rounded-xl px-4 py-3">
+                    <span className="relative flex h-3 w-3 flex-shrink-0">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500" />
+                    </span>
+                    <div className="flex items-center gap-[3px] h-5">
+                      {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                        <span
+                          key={i}
+                          className="w-[3px] bg-red-400 rounded-full animate-pulse"
+                          style={{ height: `${8 + ((i % 4) * 5)}px`, animationDelay: `${i * 0.11}s` }}
+                        />
+                      ))}
+                    </div>
+                    <span className="text-sm font-medium text-red-600 tabular-nums">
+                      Recording… {Math.floor(recordSecs / 60)}:{String(recordSecs % 60).padStart(2, '0')}
+                    </span>
+                    <div className="ml-auto flex items-center gap-2">
+                      <button
+                        onClick={() => stopRecording(true)}
+                        title="Cancel"
+                        className="p-2 rounded-lg text-slate-500 hover:bg-white hover:text-slate-700 transition-all"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                      <button
+                        onClick={() => stopRecording(false)}
+                        title="Stop & send"
+                        className="p-3 rounded-xl bg-primary-600 hover:bg-primary-700 text-white shadow-sm transition-all"
+                      >
+                        <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                          <rect x="6" y="6" width="12" height="12" rx="2" />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex gap-2 items-end">
+                    <div className="flex-1 relative">
+                      <textarea
+                        ref={inputRef}
+                        value={input}
+                        onChange={(e) => {
+                          setInput(e.target.value)
+                          e.target.style.height = 'auto'
+                          e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`
+                        }}
+                        onKeyDown={handleKeyDown}
+                        disabled={streaming || transcribing}
+                        rows={1}
+                        placeholder={transcribing ? 'Transcribing your voice…' : 'Ask anything about the project documents…'}
+                        className="w-full border border-slate-200 bg-slate-50 rounded-xl px-4 py-3 text-sm text-slate-900 placeholder-slate-400 resize-none focus:ring-2 focus:ring-primary-500 focus:border-transparent outline-none max-h-32 overflow-y-auto scrollbar-thin disabled:opacity-50 transition-all"
+                      />
+                    </div>
+                    {/* Mic button — only when the backend reports voice available */}
+                    {voiceAvailable && (
+                      <button
+                        onClick={startRecording}
+                        disabled={streaming || transcribing}
+                        className="flex-shrink-0 p-3 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-primary-600 disabled:opacity-40 transition-all"
+                        title="Record a voice message"
+                      >
+                        {transcribing ? (
+                          <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z" />
+                          </svg>
+                        ) : (
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" />
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" />
+                          </svg>
+                        )}
+                      </button>
                     )}
-                  </button>
-                </div>
+                    <button
+                      onClick={streaming ? () => { cancelStreamRef.current?.(); setStreaming(false) } : sendMessage}
+                      disabled={!streaming && !input.trim()}
+                      className={`flex-shrink-0 p-3 rounded-xl transition-all shadow-sm ${
+                        streaming
+                          ? 'bg-red-500 hover:bg-red-600 text-white'
+                          : 'bg-primary-600 hover:bg-primary-700 disabled:opacity-40 text-white hover:shadow-md'
+                      }`}
+                      title={streaming ? 'Stop generation' : 'Send message'}
+                    >
+                      {streaming ? (
+                        <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                          <rect x="6" y="6" width="12" height="12" rx="2" />
+                        </svg>
+                      ) : (
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+                        </svg>
+                      )}
+                    </button>
+                  </div>
+                )}
                 <p className="text-[11px] text-slate-400 mt-2 pl-1">
                   <kbd className="px-1 py-0.5 bg-slate-100 border border-slate-200 rounded text-[10px] font-mono">Enter</kbd> to send ·{' '}
                   <kbd className="px-1 py-0.5 bg-slate-100 border border-slate-200 rounded text-[10px] font-mono">Shift+Enter</kbd> for newline
+                  {voiceAvailable && !recording && <span className="ml-2 text-slate-400">· tap the mic to speak</span>}
                   {streaming && <span className="ml-2 text-red-400">● Generating…</span>}
+                  {voiceError && <span className="ml-2 text-red-500">{voiceError}</span>}
                 </p>
               </div>
             </>

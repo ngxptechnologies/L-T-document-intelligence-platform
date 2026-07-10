@@ -123,6 +123,36 @@ npm run dev
 
 ---
 
+## Voice chat (optional — Speech-to-Text + Text-to-Speech)
+
+The chat supports **talking to the assistant**. Tap the 🎤 mic in the chat composer, speak, and the
+reply comes back **as voice** — while a typed question still replies as text, exactly as before.
+
+- **Flow:** speech → **STT** → the **exact same** chat pipeline (intent router → analysis/verifier
+  agents → RAG, unchanged) → answer text → **TTS** → spoken reply. Voice only wraps the pipeline; it
+  changes nothing about retrieval or answering.
+- **Models:** STT = **Qwen3-ASR-1.7B** (`Qwen/Qwen3-ASR-1.7B`, via the `qwen-asr` package);
+  TTS = **Piper** (local ONNX voice, no transformers dependency). Both run locally on the GPU and download from
+  Hugging Face on first use. **English now** (`VOICE_LANG=en`); the language is a parameter, so more
+  can be enabled later (Qwen3-ASR supports 52 languages/dialects).
+- **Additive & safe:** voice is **off unless its packages are installed**. Without them, the
+  `/voice/*` endpoints report unavailable and the mic button is hidden — the rest of the app is
+  completely unaffected.
+
+**Enable it:**
+
+```bash
+# Build the backend image with voice deps (installs ffmpeg + qwen-asr/Qwen3-ASR + Piper, and
+# pre-downloads the Piper voice):
+docker compose -f docker-compose.prod.yml build --build-arg INSTALL_VOICE=true backend
+docker compose -f docker-compose.prod.yml up -d backend
+# (local dev: pip install -r backend/requirements-voice.txt  + install ffmpeg)
+```
+
+Voice settings in `backend/.env`: `VOICE_ENABLED` (default `1`), `STT_MODEL`, `TTS_MODEL`,
+`VOICE_LANG` (default `en`), `VOICE_DEVICE` (`auto`/`cuda`/`cpu`). Endpoints: `GET /api/v1/voice/status`,
+`POST /api/v1/voice/transcribe`, `POST /api/v1/voice/synthesize`.
+
 ## Configuration Settings
 
 ### LLM Provider

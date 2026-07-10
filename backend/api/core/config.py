@@ -106,6 +106,16 @@ class Settings(BaseSettings):
     DWG_AUTO_CONVERT: bool = True
     LIBREOFFICE_PATH: str = "libreoffice"
 
+    # ── Voice (STT + TTS for the chat) ───────────────────
+    # Additive & lazy: models load only on first use; if the voice packages aren't installed the
+    # voice endpoints report unavailable and the rest of the app is unaffected. English for now
+    # (VOICE_LANG=en) — the language is a parameter so more can be enabled later.
+    VOICE_ENABLED: bool = True
+    STT_MODEL: str = "Qwen/Qwen3-ASR-1.7B"           # Speech-to-Text (Qwen3-ASR via qwen-asr)
+    TTS_MODEL: str = "en_US-lessac-medium"           # Text-to-Speech (Piper voice; local ONNX)
+    VOICE_LANG: str = "en"
+    VOICE_DEVICE: str = "auto"                       # auto | cuda | cpu
+
     # ── CORS ─────────────────────────────────────────────
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 

@@ -188,6 +188,23 @@ feedback attached to the prompt (e.g. "the draft invents a 24-hour reporting dea
 in the context — remove it"). Any verifier error or timeout is treated as "good" — this agent can
 slow an answer down but never break or block the chat.
 
+## Voice Chat (optional)
+
+The chat can be spoken to and can speak back — the mic button in the composer records the user, and
+if the question came by voice the answer is played back as speech.
+
+- **Pipeline is unchanged:** speech → STT → the **same** router/agents/verifier/RAG flow → answer
+  text → TTS → spoken reply. Voice is a thin wrapper (`api/services/voice_service.py`,
+  `api/routes/voice.py`); it never alters retrieval or answering.
+- **Models (local, GPU):** STT = **Qwen3-ASR-1.7B** (via the `qwen-asr` package); TTS = **Piper**
+  (local ONNX voice, no transformers dependency). English now (`VOICE_LANG=en`); language is a
+  parameter for later.
+- **Additive & safe:** the heavy voice packages are optional and lazy-loaded. If they aren't
+  installed, `/voice/*` reports unavailable, the mic button is hidden, and everything else is
+  unaffected. Enable by building the backend image with `--build-arg INSTALL_VOICE=true`.
+- **Frontend:** ChatGPT-style mic + recording bar (waveform + timer), a "Transcribing…" state, and a
+  "Speaking…" indicator with a stop control ([ChatPage.tsx](frontend/src/pages/ChatPage.tsx)).
+
 ## Key Guarantees
 
 - **No hallucination**: answers are grounded strictly in retrieved document excerpts; the model

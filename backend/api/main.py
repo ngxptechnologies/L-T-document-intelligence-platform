@@ -126,6 +126,7 @@ from api.routes import (
     search,
     system,
     users,
+    voice,
 )
 
 PREFIX = "/api/v1"
@@ -139,6 +140,7 @@ app.include_router(chat.router,      prefix=PREFIX, tags=["Chat"])
 app.include_router(reports.router,   prefix=PREFIX, tags=["Reports"])
 app.include_router(models.router,    prefix=PREFIX, tags=["Models"])
 app.include_router(system.router,    prefix=PREFIX, tags=["System"])
+app.include_router(voice.router,     prefix=PREFIX, tags=["Voice"])
 
 
 @app.get("/", include_in_schema=False)

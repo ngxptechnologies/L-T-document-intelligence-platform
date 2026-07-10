@@ -1,0 +1,27 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# OPTIONAL voice dependencies (Speech-to-Text + Text-to-Speech for the chat).
+#
+# These are kept SEPARATE from requirements.txt on purpose: they are heavy and pin their own
+# torch/numpy ranges, so installing them is opt-in and must not risk the main image build. The
+# backend runs perfectly without them — the /voice/* endpoints simply report "unavailable" until
+# these are installed.
+#
+# Install (on the GPU host / inside the container):
+#     pip install -r backend/requirements-voice.txt
+# System package also required (for decoding browser recordings): ffmpeg   (+ libsndfile1)
+#
+# Models:
+#   STT : Qwen/Qwen3-ASR-1.7B     (via qwen-asr; downloads from Hugging Face on first use)
+#   TTS : Piper  (en_US-lessac-medium; small local ONNX voice, pre-downloaded in the Docker image)
+#
+# NOTE: TTS uses Piper because it has NO `transformers` dependency, so it installs cleanly alongside
+# the backend + qwen-asr (which share transformers 4.57.x). Avoid a TTS that pins a different exact
+# `transformers` version — it will conflict and force a separate service.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Speech-to-Text — Qwen3-ASR (transformers backend; shares the backend's transformers 4.57.x).
+# For the faster vLLM backend instead, use: qwen-asr[vllm]
+qwen-asr>=0.0.6
+
+# Text-to-Speech — Piper (local, ONNX, GPU-optional, no transformers dependency)
+piper-tts>=1.2.0
