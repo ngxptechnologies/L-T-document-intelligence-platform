@@ -30,7 +30,7 @@ const EXT_KIND: Record<string, FileKind> = {
   xlsx: 'spreadsheet', xls: 'spreadsheet', csv: 'spreadsheet',
   pptx: 'presentation', ppt: 'presentation',
   png: 'image', jpg: 'image', jpeg: 'image',
-  dwg: 'drawing', dxf: 'drawing',
+  // dwg: 'drawing', dxf: 'drawing',
 }
 
 const KIND_STYLE: Record<FileKind, string> = {
@@ -252,9 +252,9 @@ export default function DocumentsPage() {
           <p className="text-slate-700 font-semibold text-base">
             {dragOver ? 'Drop files here' : 'Drag & drop files or click to browse'}
           </p>
-          <p className="text-slate-400 text-sm mt-1.5">PDF, DOCX, XLSX, DWG/DXF, images and more</p>
+          <p className="text-slate-400 text-sm mt-1.5">PDF, DOCX, XLSX, images and more</p>
           <div className="flex flex-wrap justify-center gap-1.5 mt-4">
-            {['PDF', 'DOCX', 'XLSX', 'DWG', 'DXF', 'PNG', 'TXT'].map((ext) => (
+            {['PDF', 'DOCX', 'XLSX', 'PNG', 'TXT'].map((ext) => (
               <span key={ext} className="px-2 py-0.5 bg-slate-100 text-slate-500 text-xs rounded-md font-mono">{ext}</span>
             ))}
           </div>
