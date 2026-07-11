@@ -191,6 +191,12 @@ export default function ChatPage() {
   const recordTimerRef = useRef<number | null>(null)
   const recordCancelledRef = useRef(false)
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null)
+  // Live mic-volume bars (real amplitude, not a decorative animation) for the recording UI.
+  const VOICE_BAR_COUNT = 28
+  const [voiceLevels, setVoiceLevels] = useState<number[]>(() => Array(VOICE_BAR_COUNT).fill(0.08))
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const analyserRef = useRef<AnalyserNode | null>(null)
+  const levelRafRef = useRef<number | null>(null)
 
   // All sessions — filter to this project on client side
   const { data: allSessions = [] } = useQuery({
@@ -356,10 +362,60 @@ export default function ChatPage() {
   }
 
   // ── Voice: recording (Speech-to-Text) ──────────────────────────────────────
+  function stopLevelMeter() {
+    if (levelRafRef.current) { cancelAnimationFrame(levelRafRef.current); levelRafRef.current = null }
+    analyserRef.current = null
+    if (audioCtxRef.current) {
+      try { audioCtxRef.current.close() } catch { /* ignore */ }
+      audioCtxRef.current = null
+    }
+    setVoiceLevels(Array(VOICE_BAR_COUNT).fill(0.08))
+  }
+
+  // Drives the waveform bars from the REAL microphone signal (not a decorative animation): reads
+  // time-domain amplitude from a Web Audio AnalyserNode and buckets it into VOICE_BAR_COUNT bars,
+  // so the visual genuinely reflects the user's voice/volume as they speak.
+  function startLevelMeter(stream: MediaStream) {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) return
+    const ctx = new AudioCtx()
+    const source = ctx.createMediaStreamSource(stream)
+    const analyser = ctx.createAnalyser()
+    analyser.fftSize = 256
+    analyser.smoothingTimeConstant = 0.75
+    source.connect(analyser)
+    audioCtxRef.current = ctx
+    analyserRef.current = analyser
+    const buf = new Uint8Array(analyser.frequencyBinCount)
+    let frame = 0
+    const tick = () => {
+      if (!analyserRef.current) return
+      frame++
+      if (frame % 2 === 0) {  // ~30fps is plenty smooth and halves render pressure
+        analyserRef.current.getByteTimeDomainData(buf)
+        const bucketSize = Math.floor(buf.length / VOICE_BAR_COUNT) || 1
+        const levels: number[] = []
+        for (let i = 0; i < VOICE_BAR_COUNT; i++) {
+          let sum = 0
+          const start = i * bucketSize
+          for (let j = start; j < start + bucketSize && j < buf.length; j++) {
+            sum += Math.abs(buf[j] - 128)
+          }
+          const avg = sum / bucketSize / 128  // 0..1
+          levels.push(Math.min(1, 0.08 + avg * 2.6))
+        }
+        setVoiceLevels(levels)
+      }
+      levelRafRef.current = requestAnimationFrame(tick)
+    }
+    levelRafRef.current = requestAnimationFrame(tick)
+  }
+
   function releaseMic() {
     if (recordTimerRef.current) { clearInterval(recordTimerRef.current); recordTimerRef.current = null }
     if (micStreamRef.current) { micStreamRef.current.getTracks().forEach((t) => t.stop()); micStreamRef.current = null }
     mediaRecorderRef.current = null
+    stopLevelMeter()
   }
 
   async function startRecording() {
@@ -376,6 +432,7 @@ export default function ChatPage() {
       mr.onstop = handleRecordingStop
       mr.start()
       mediaRecorderRef.current = mr
+      startLevelMeter(stream)
       setRecording(true)
       setRecordSecs(0)
       recordTimerRef.current = window.setInterval(() => setRecordSecs((s) => s + 1), 1000)
@@ -714,34 +771,34 @@ export default function ChatPage() {
                       </svg>
                       Speaking…
                     </span>
-                    <button onClick={stopSpeaking} className="text-xs text-slate-400 hover:text-red-500 underline">Stop</button>
+                    <button onClick={stopSpeaking} className="text-xs text-slate-400 hover:text-primary-600 underline">Stop</button>
                   </div>
                 )}
 
                 {recording ? (
-                  /* ── ChatGPT-style recording bar ── */
-                  <div className="flex items-center gap-3 border border-red-200 bg-red-50 rounded-xl px-4 py-3">
-                    <span className="relative flex h-3 w-3 flex-shrink-0">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
-                      <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500" />
+                  /* ── Minimal recording pill — blue accent, live mic-volume waveform ── */
+                  <div className="flex items-center gap-3 bg-slate-50 border border-slate-200 rounded-full pl-4 pr-2 py-2.5">
+                    <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
+                      <span className="animate-pulse absolute inline-flex h-full w-full rounded-full bg-primary-400 opacity-60" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-primary-500" />
                     </span>
-                    <div className="flex items-center gap-[3px] h-5">
-                      {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                    <div className="flex items-center gap-[2.5px] h-5 flex-1 min-w-0 overflow-hidden">
+                      {voiceLevels.map((lvl, i) => (
                         <span
                           key={i}
-                          className="w-[3px] bg-red-400 rounded-full animate-pulse"
-                          style={{ height: `${8 + ((i % 4) * 5)}px`, animationDelay: `${i * 0.11}s` }}
+                          className="w-[2.5px] bg-primary-400 rounded-full flex-shrink-0 transition-[height] duration-75 ease-out"
+                          style={{ height: `${Math.round(4 + lvl * 16)}px` }}
                         />
                       ))}
                     </div>
-                    <span className="text-sm font-medium text-red-600 tabular-nums">
-                      Recording… {Math.floor(recordSecs / 60)}:{String(recordSecs % 60).padStart(2, '0')}
+                    <span className="text-sm text-slate-500 tabular-nums flex-shrink-0">
+                      {Math.floor(recordSecs / 60)}:{String(recordSecs % 60).padStart(2, '0')}
                     </span>
-                    <div className="ml-auto flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
                       <button
                         onClick={() => stopRecording(true)}
                         title="Cancel"
-                        className="p-2 rounded-lg text-slate-500 hover:bg-white hover:text-slate-700 transition-all"
+                        className="p-1.5 rounded-full text-slate-400 hover:bg-slate-200 hover:text-slate-600 transition-all"
                       >
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -749,11 +806,11 @@ export default function ChatPage() {
                       </button>
                       <button
                         onClick={() => stopRecording(false)}
-                        title="Stop & send"
-                        className="p-3 rounded-xl bg-primary-600 hover:bg-primary-700 text-white shadow-sm transition-all"
+                        title="Done — send"
+                        className="p-1.5 rounded-full bg-primary-600 hover:bg-primary-700 text-white shadow-sm transition-all"
                       >
-                        <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-                          <rect x="6" y="6" width="12" height="12" rx="2" />
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
                         </svg>
                       </button>
                     </div>

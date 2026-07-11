@@ -178,16 +178,37 @@ _INTENT_ROUTER_PROMPT = (
     "7) needs_clarification — set TRUE only when the user's request is genuinely INCOMPLETE or "
     "AMBIGUOUS and the conversation so far does NOT resolve it, so answering would mean GUESSING what "
     "they mean. Classic cases: a dangling/cut-off request with no object ('tell details of', "
-    "'explain', 'what about', 'give me the', 'show me', 'and?'); a pronoun ('that', 'it', 'those') "
-    "with nothing in the history to point to; or a request naming something that clearly isn't in the "
-    "files. When TRUE: write 'clarification' as ONE short, warm, POLITE question asking the user to "
-    "specify what they want (offer helpful options when natural — e.g. which file, or which topic) — "
-    "and set is_greeting=false, retrieval_query=\"\", scope_files=[], needs_broad_context=false, "
-    "wants_file_list=false, needs_agent=false. DO NOT ask for clarification when the request is "
-    "reasonably answerable: a general 'summarize the files' / 'what is this about' is CLEAR (it means "
-    "ALL files, not ambiguous); a short follow-up the history resolves ('in 3 lines', 'the second "
-    "one') is CLEAR. When in doubt and you could give a useful answer, PREFER answering "
-    "(needs_clarification=false). Never use clarification to dodge a hard-but-answerable question.\n"
+    "'explain', 'what about', 'give me the', 'show me', 'and?'); a BARE interrogative with nothing to "
+    "attach it to ('what', 'what?', 'why', 'how', 'which one', 'who' — alone, not part of a larger "
+    "question); a pronoun ('that', 'it', 'those') with nothing in the history to point to; or a "
+    "request naming something that clearly isn't in the files. When TRUE: write 'clarification' as ONE "
+    "short, warm, POLITE question asking the user to specify what they want (offer helpful options "
+    "when natural — e.g. which file, or which topic) — and set is_greeting=false, retrieval_query=\"\", "
+    "scope_files=[], needs_broad_context=false, wants_file_list=false, needs_agent=false. DO NOT ask "
+    "for clarification when the request is reasonably answerable: a general 'summarize the files' / "
+    "'what is this about' is CLEAR (it means ALL files, not ambiguous); a short follow-up the history "
+    "resolves ('in 3 lines', 'the second one') is CLEAR. When in doubt and you could give a useful "
+    "answer, PREFER answering (needs_clarification=false). Never use clarification to dodge a "
+    "hard-but-answerable question.\n"
+    "   BARE 'yes'/'no'/'yeah'/'nope'/'sure'/'ok' replies — these ONLY make sense relative to whatever "
+    "the ASSISTANT just said, so always resolve them against the immediately preceding assistant turn. "
+    "FIRST check: did the assistant's last message contain an actual QUESTION proposing a concrete next "
+    "action (a literal '?' offering/asking something specific, e.g. \"Would you like a summary of the "
+    "safety document?\")? A purely informational/declarative answer (e.g. it just answered the prior "
+    "request and stopped, with no question) does NOT count, even if it discussed a specific file — there "
+    "is nothing there to confirm.\n"
+    "   - Only if the assistant's last message DID ask such a concrete question, and the user confirms "
+    "('yes'/'yeah'/'sure') → resolve retrieval_query to that concrete action (e.g. \"Summarize the safety "
+    "document\") — this is CLEAR, needs_clarification=false.\n"
+    "   - If the assistant's last message was ITSELF a clarifying question (asking the user to specify "
+    "something) and the user replies 'no' — that does not resolve anything; DO NOT invent an unrelated "
+    "broad query. Instead needs_clarification=true again, with a clarification that acknowledges the "
+    "decline and warmly re-invites the actual topic/file (e.g. \"No problem! Whenever you're ready, "
+    "just let me know what you'd like to look at.\").\n"
+    "   - If the assistant's last message asked NO question at all (just answered and stopped) — even if "
+    "it was about a specific file/topic — a bare 'yes'/'no'/'yeah' has NOTHING concrete to confirm or "
+    "decline. Do NOT guess it means 'repeat/redo the same thing'. Treat it exactly like a bare "
+    "interrogative — needs_clarification=true, ask what they'd like help with next.\n"
     "FEW-SHOT (illustrative only — reason generically, do not memorize these):\n"
     'History: [assistant summarized the files] | User: "in 3 lines" → '
     '{"is_greeting":false,"reply":"","retrieval_query":"Summarize the uploaded documents in 3 lines",'
@@ -226,7 +247,23 @@ _INTENT_ROUTER_PROMPT = (
     '"wants_file_list":false,"needs_agent":false,"scope_files":[],"needs_clarification":true,'
     '"clarification":"Sure — what would you like me to explain? Let me know the topic or the file you have in mind."}\n'
     'User: "summarize the files" → {"is_greeting":false,"reply":"","retrieval_query":"Summarize the content of every uploaded document, covering each file",'
-    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":false,"scope_files":[],"needs_clarification":false,"clarification":""}'
+    '"needs_broad_context":true,"wants_file_list":false,"needs_agent":false,"scope_files":[],"needs_clarification":false,"clarification":""}\n'
+    'User (no prior relevant turn): "what" → {"is_greeting":false,"reply":"","retrieval_query":"",'
+    '"needs_broad_context":false,"wants_file_list":false,"needs_agent":false,"scope_files":[],"needs_clarification":true,'
+    '"clarification":"I want to make sure I get this right — what would you like to know about your uploaded documents?"}\n'
+    'History: [assistant asked "Could you specify which file or topic you\'d like details of?"] | User: "no" → '
+    '{"is_greeting":false,"reply":"","retrieval_query":"","needs_broad_context":false,"wants_file_list":false,'
+    '"needs_agent":false,"scope_files":[],"needs_clarification":true,"clarification":"No problem! Whenever '
+    'you\'re ready, just let me know what topic or file you\'d like to explore."}\n'
+    'History: [assistant summarized Contractor-Safety-Requirements.pdf and asked "Would you like a summary '
+    'of construction-doc.pdf as well?"] | User: "yeah" → {"is_greeting":false,"reply":"",'
+    '"retrieval_query":"Summarize construction-doc.pdf","needs_broad_context":true,"wants_file_list":false,'
+    '"needs_agent":false,"scope_files":["construction-doc.pdf"],"needs_clarification":false,"clarification":""}\n'
+    'History: [assistant summarized construction-doc.pdf and simply stopped — no question asked] | '
+    'User: "yeah" → {"is_greeting":false,"reply":"","retrieval_query":"","needs_broad_context":false,'
+    '"wants_file_list":false,"needs_agent":false,"scope_files":[],"needs_clarification":true,'
+    '"clarification":"Happy to help further — what would you like to know next: more on construction-doc.pdf, '
+    'or something from another file?"}'
 )
 
 
@@ -257,7 +294,13 @@ async def _classify_intent(message: str, tenant_id: str, llm_id: str | None, his
             role = turn.get("role") if isinstance(turn, dict) else None
             content = str((turn.get("content") if isinstance(turn, dict) else "") or "")
             if role in ("user", "assistant") and content:
-                convo.append({"role": role, "content": content[:1500]})
+                if len(content) > 1500:
+                    # Keep head (establishes topic) AND tail (this is where a trailing "Would you
+                    # like...?" offer — or its absence — lives; for a long assistant answer, a
+                    # head-only truncation hides the exact text the router needs to judge whether a
+                    # bare "yes"/"no" reply has anything concrete to confirm).
+                    content = content[:750] + " ... " + content[-750:]
+                convo.append({"role": role, "content": content})
         # Give the router the real file names so it can decide whether the user scoped the request
         # to specific files (e.g. "summarize the excel", "compare the contract and the report").
         if file_names:
