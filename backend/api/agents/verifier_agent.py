@@ -23,8 +23,21 @@ import re
 _log = logging.getLogger("lt_rag_pipeline")
 
 VERIFIER_ENABLED = os.environ.get("VERIFIER_ENABLED", "1") == "1"
-_CTX_CHAR_LIMIT = 6000   # cap the grounding context handed to the verifier
-_ANS_CHAR_LIMIT = 4000   # cap the answer handed to the verifier
+# Grounding-context budget for the verifier. THIS MUST COVER AT LEAST AS MUCH AS THE ANSWER MODEL
+# SAW, or the verifier judges "hallucination" against a blind spot it never had visibility into.
+# Measured on a real broad-context answer (18/60 chunks actually used by the answer model, ~2000
+# chars/chunk average): the previous 6000-char cap fit only ~3 of those 60 retrieved chunks (~5%
+# visibility) — the verifier flagged a fact ("PC 250" concrete grade + "welded mesh" reinforcement)
+# as an invented hallucination when it was genuinely present in a later chunk the answer model used
+# but the verifier's truncated context never reached. That false-positive "bad" verdict triggered a
+# full, costly answer regeneration for NO real accuracy gain (a pure loss: slower AND no better).
+# 40000 chars covers ~21 chunks here — comfortably more than the ~18 the answer model used — so the
+# verifier's grounding check is judged against (at least) the same information the answer had.
+# Raising this is accuracy-POSITIVE (eliminates blind-spot false positives, and lets it actually
+# catch real hallucinations it previously couldn't see either) and net speed-positive (an eliminated
+# false-positive regeneration costs far more than the verifier's own larger prefill).
+_CTX_CHAR_LIMIT = 40000  # cap the grounding context handed to the verifier
+_ANS_CHAR_LIMIT = 8000   # cap the answer handed to the verifier (covers even long detailed answers)
 
 _VERIFIER_PROMPT = (
     "ROLE\n"
@@ -100,6 +113,12 @@ def _condense_context(references: dict) -> str:
         if content:
             parts.append(f"[{doc}] {content}")
     ctx = "\n\n".join(parts)
+    if len(ctx) > _CTX_CHAR_LIMIT:
+        # Log so a real blind spot (verifier seeing less than the answer model did) is visible in
+        # ops logs rather than silently causing a false-positive "bad" verdict, as it did before
+        # _CTX_CHAR_LIMIT was raised to cover the typical broad-context chunk count.
+        _log.info("[RAG] verifier context truncated: %d chunks / %d chars available, capped to %d chars",
+                   len(chunks), len(ctx), _CTX_CHAR_LIMIT)
     return ctx[:_CTX_CHAR_LIMIT]
 
 

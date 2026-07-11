@@ -5,6 +5,7 @@ A session links to one or more projects (knowledge bases) and searches across al
 import asyncio
 import json
 import logging
+import os
 import re
 import uuid
 from typing import AsyncGenerator, List, Optional
@@ -16,6 +17,15 @@ from pydantic import BaseModel
 from api.core.config import settings
 from api.core.deps import AuthUser
 from api.routes.projects import _ts
+
+# CRAG-lite corrective re-retrieval only helps when the answer LLM emits "[ID:n]" citation markers
+# (its result is used ONLY `if "[ID:" in wide_answer`). This deployment's pipeline does not produce
+# those markers, so the corrective retry can never trigger a replacement — it just runs a second full
+# LLM generation whose output is always discarded, adding latency (up to ~a full generation) to every
+# NARROW query for zero benefit. It is therefore OFF by default (provably no effect on any answer,
+# since the discarded branch never fired). Set CRAG_ENABLED=1 only if/when citation markers are wired
+# up, so the recall-recovery can actually kick in.
+_CRAG_ENABLED = os.environ.get("CRAG_ENABLED", "0") == "1"
 
 router = APIRouter()
 
@@ -925,7 +935,7 @@ async def _stream_chat(session_id: str, message: str, user_id: str, tenant_id: s
         # answer (now carries citations), use it. Uses the model's own citation signal (no hardcoded
         # phrases) and is fully bounded — if the wide retry still doesn't ground, the original honest
         # "not covered" stands.
-        if not intent["needs_broad_context"] and "[ID:" not in full_answer:
+        if _CRAG_ENABLED and not intent["needs_broad_context"] and "[ID:" not in full_answer:
             try:
                 wide_config = {
                     "top_k": max(base_top_k, 60),
