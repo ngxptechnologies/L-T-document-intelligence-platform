@@ -153,6 +153,21 @@ Voice settings in `backend/.env`: `VOICE_ENABLED` (default `1`), `STT_MODEL`, `T
 `VOICE_LANG` (default `en`), `VOICE_DEVICE` (`auto`/`cuda`/`cpu`). Endpoints: `GET /api/v1/voice/status`,
 `POST /api/v1/voice/transcribe`, `POST /api/v1/voice/synthesize`.
 
+**Per-project voice picker:** each project can choose its own TTS voice (picked at creation, or
+changed later from the project's Documents page). Four curated Piper voices ship pre-downloaded
+(`Dockerfile.lt` under `INSTALL_VOICE=true` — see `backend/api/services/voice_service.py:VOICE_CATALOG`):
+
+| Name | Gender | Piper voice ID |
+|------|--------|-----------------|
+| Leo  | Male   | `en_US-ryan-medium` |
+| Noah | Male   | `en_GB-alan-medium` |
+| Aira | Female | `en_US-lessac-high` |
+| Eva  | Female | `en_GB-cori-medium` |
+
+A project with no voice chosen keeps using the global `TTS_MODEL` default. `GET /api/v1/voice/catalog`
+lists the catalog (each flagged `available` based on whether its files are actually present); the
+`knowledgebase` table's `voice_id` column stores a project's choice.
+
 ## Configuration Settings
 
 ### LLM Provider

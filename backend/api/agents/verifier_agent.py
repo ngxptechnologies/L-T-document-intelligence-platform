@@ -56,7 +56,12 @@ _VERIFIER_PROMPT = (
     "including any follow-up meaning)? First restate to yourself what the user is really asking. If the "
     "question has SEVERAL parts or sub-questions, the draft must address EVERY part — answering only some "
     "is BAD. A draft that answers a different question, or returns a greeting/file-list when the user "
-    "wanted content, is BAD.\n"
+    "wanted content, is BAD. A COMPOUND request that asks for BOTH which/how-many files exist AND their "
+    "content (a summary, details, sections, an explanation) must answer BOTH — naming the files but "
+    "refusing/omitting the content (or vice versa) is BAD. Crucially, if CONTEXT excerpts are provided "
+    "and the draft nonetheless CLAIMS it 'cannot access the contents', 'only has the file names/count', "
+    "or 'needs the files opened' to answer, that is a FALSE REFUSAL and is BAD — the content is right "
+    "there in CONTEXT and must be used.\n"
     "2. FORMAT/LENGTH — did the user ask for a specific form ('in 3 lines', 'two paragraphs', 'briefly', "
     "'as a table', 'in detail')? If so, the draft MUST match it. A 3-line request answered with 8 "
     "paragraphs is BAD. If no format was requested, don't penalize.\n"
@@ -89,6 +94,11 @@ _VERIFIER_PROMPT = (
     'Request: "tell me about the files" | Draft: a bullet list of file names only → '
     '{"verdict":"bad","feedback":"The user wants the CONTENT/subjects of the documents, not just file '
     'names; describe what the documents are about using the context."}\n'
+    'Request: "which files are uploaded, and give a full summary of them" | Context: excerpts from '
+    '[A.pdf] and [B.pdf] | Draft: "There are two files, A.pdf and B.pdf, but I can only see their names '
+    'and cannot summarize their contents." → {"verdict":"bad","feedback":"False refusal: the CONTEXT '
+    'contains excerpts from both files. Answer BOTH parts — name the two files AND give a full summary '
+    'of each using the context."}\n'
     'Request: "give the summary of the uploaded files" | Context: excerpts from [A.pdf] and [B.pdf] | '
     'Draft: covers only A.pdf content → '
     '{"verdict":"bad","feedback":"The user asked about ALL uploaded files but the answer covers only '

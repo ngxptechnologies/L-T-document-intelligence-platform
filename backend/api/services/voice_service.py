@@ -38,13 +38,38 @@ _DEVICE_PREF = os.environ.get("VOICE_DEVICE", "auto")  # auto | cuda | cpu
 # Where the Piper voice files (<name>.onnx + <name>.onnx.json) live (pre-downloaded in the image).
 PIPER_DATA_DIR = os.environ.get("PIPER_DATA_DIR", "/app/piper_voices")
 
+# ── Curated voice catalog (per-project selectable voices) ────────────────────
+# Fixed, hand-picked set exposed to the UI for project-level voice customization. `id` is the
+# Piper voice name (must have a matching .onnx/.onnx.json in PIPER_DATA_DIR — see Dockerfile.lt).
+# This is ADDITIVE: a project with no voice_id set keeps using the TTS_MODEL env default above,
+# unaffected by any of this.
+VOICE_CATALOG = [
+    {"id": "en_US-ryan-medium", "name": "Leo", "gender": "male"},
+    {"id": "en_GB-alan-medium", "name": "Noah", "gender": "male"},
+    {"id": "en_US-lessac-high", "name": "Aira", "gender": "female"},
+    {"id": "en_GB-cori-medium", "name": "Eva", "gender": "female"},
+]
+
+
+def voice_catalog() -> list[dict]:
+    """The curated voice list, each flagged with whether its files are actually present on this
+    server (only pre-baked voices — see Dockerfile.lt INSTALL_VOICE — are usable without a rebuild)."""
+    out = []
+    for v in VOICE_CATALOG:
+        onnx_path = os.path.join(PIPER_DATA_DIR, v["id"] + ".onnx")
+        out.append({**v, "available": os.path.exists(onnx_path)})
+    return out
+
+
 # ── Lazily-loaded singletons ──────────────────────────────────────────────────
 _stt_model = None
-_tts_model = None
 _stt_lock = threading.Lock()
-_tts_lock = threading.Lock()
 _stt_error = None   # remembered reason if STT can't load (so we don't retry a hopeless import)
-_tts_error = None
+# TTS voices are cached per voice-name (a project can pick any of the 4 catalog voices, or none —
+# in which case the TTS_MODEL default below is used), not as a single global singleton.
+_tts_models: dict = {}
+_tts_lock = threading.Lock()
+_tts_errors: dict = {}
 
 
 def _device() -> str:
@@ -155,37 +180,41 @@ def _load_stt():
             raise RuntimeError(_stt_error)
 
 
-def _load_tts():
-    global _tts_model, _tts_error
-    if _tts_model is not None:
-        return _tts_model
-    if _tts_error is not None:
-        raise RuntimeError(_tts_error)
+def _load_tts(voice_name: str | None = None):
+    """Load (or return the cached) Piper voice. `voice_name` overrides the TTS_MODEL default —
+    used for a project's chosen voice from VOICE_CATALOG. Each distinct voice name loaded is
+    cached independently so multiple projects with different voices can synthesize concurrently."""
+    name = (voice_name or TTS_MODEL or "").strip()
+    if name in _tts_models:
+        return _tts_models[name]
+    if name in _tts_errors:
+        raise RuntimeError(_tts_errors[name])
     with _tts_lock:
-        if _tts_model is not None:
-            return _tts_model
+        if name in _tts_models:
+            return _tts_models[name]
         try:
             from piper import PiperVoice
-            name = TTS_MODEL[:-5] if TTS_MODEL.endswith(".onnx") else TTS_MODEL
-            onnx_path = os.path.join(PIPER_DATA_DIR, name + ".onnx")
+            clean = name[:-5] if name.endswith(".onnx") else name
+            onnx_path = os.path.join(PIPER_DATA_DIR, clean + ".onnx")
             if not os.path.exists(onnx_path):
                 raise RuntimeError(
                     f"Piper voice not found at {onnx_path}. Build the image with "
                     f"--build-arg INSTALL_VOICE=true (it pre-downloads the voice), or place "
-                    f"{name}.onnx + {name}.onnx.json in {PIPER_DATA_DIR}.")
+                    f"{clean}.onnx + {clean}.onnx.json in {PIPER_DATA_DIR}.")
             use_cuda = _device() == "cuda"
-            logger.info("[VOICE] loading Piper TTS voice %s (cuda=%s) ...", name, use_cuda)
+            logger.info("[VOICE] loading Piper TTS voice %s (cuda=%s) ...", clean, use_cuda)
             try:
-                _tts_model = PiperVoice.load(onnx_path, use_cuda=use_cuda)
+                model = PiperVoice.load(onnx_path, use_cuda=use_cuda)
             except TypeError:
                 # Older piper signature without use_cuda
-                _tts_model = PiperVoice.load(onnx_path)
-            logger.info("[VOICE] TTS voice ready.")
-            return _tts_model
+                model = PiperVoice.load(onnx_path)
+            _tts_models[name] = model
+            logger.info("[VOICE] TTS voice %s ready.", clean)
+            return model
         except Exception as e:
-            _tts_error = f"Failed to load TTS voice ({TTS_MODEL}): {e}"
-            logger.warning("[VOICE] %s", _tts_error)
-            raise RuntimeError(_tts_error)
+            _tts_errors[name] = f"Failed to load TTS voice ({name}): {e}"
+            logger.warning("[VOICE] %s", _tts_errors[name])
+            raise RuntimeError(_tts_errors[name])
 
 
 def transcribe(audio_bytes: bytes, filename: str = "audio.webm", lang: str | None = None) -> str:
@@ -210,28 +239,121 @@ def transcribe(audio_bytes: bytes, filename: str = "audio.webm", lang: str | Non
             pass
 
 
-def synthesize(text: str, lang: str | None = None) -> tuple[bytes, int]:
-    """Text → speech with Piper. Returns (wav_bytes, sample_rate). English now; the voice is chosen
-    by TTS_MODEL (a different Piper voice = a different language later). Runs synchronously (call from
-    a threadpool). Written defensively to support the piper API across versions."""
+# When a single utterance is too long, Piper can slur/garble it — worst on faster voices (e.g. Leo /
+# en_US-ryan-medium), which on a long, sparsely-punctuated paragraph runs fast and unclear. Splitting
+# long sentences into clause-sized segments keeps each utterance short and clear. 180 chars was chosen
+# empirically (measured via an STT round-trip: it restored a long run-on's intelligibility to the level
+# of the default voice), and it leaves normal-length sentences as a single unbroken segment so ordinary
+# replies are unchanged for EVERY voice.
+_TTS_MAX_SEGMENT_CHARS = 180
+
+
+def _split_for_tts(text: str, max_chars: int = _TTS_MAX_SEGMENT_CHARS) -> list[str]:
+    """Split text into speak-friendly segments no longer than max_chars, breaking first at sentence
+    ends (. ! ?), then at clause delimiters (, ; :), and finally at word boundaries — the punctuation
+    is kept so Piper preserves natural pauses. Short input comes back as a single segment."""
+    import re
+    text = re.sub(r"\s+", " ", (text or "").strip())
+    if not text:
+        return []
+    sentences = re.findall(r"[^.!?]*[.!?]+|\S[^.!?]*$", text)
+    segments: list[str] = []
+    for sent in sentences:
+        sent = sent.strip()
+        if not sent:
+            continue
+        if len(sent) <= max_chars:
+            segments.append(sent)
+            continue
+        clauses = re.findall(r"[^,;:]*[,;:]+|\S[^,;:]*$", sent)
+        cur = ""
+        for cl in clauses:
+            cl = cl.strip()
+            if not cl:
+                continue
+            if len(cur) + len(cl) + 1 <= max_chars:
+                cur = (cur + " " + cl).strip()
+            else:
+                if cur:
+                    segments.append(cur)
+                if len(cl) <= max_chars:
+                    cur = cl
+                else:  # a single clause longer than the budget → hard word-split
+                    piece = ""
+                    for w in cl.split():
+                        if len(piece) + len(w) + 1 <= max_chars:
+                            piece = (piece + " " + w).strip()
+                        else:
+                            if piece:
+                                segments.append(piece)
+                            piece = w
+                    cur = piece
+        if cur:
+            segments.append(cur)
+    return segments
+
+
+def _needs_segmentation(text: str, max_chars: int = _TTS_MAX_SEGMENT_CHARS) -> bool:
+    """True only if some sentence exceeds the budget (whole-text synthesis would make an over-long
+    utterance). Normal, well-punctuated replies return False and take the unchanged whole-text path."""
+    import re
+    for sent in re.split(r"(?<=[.!?])\s+", (text or "").strip()):
+        if len(sent) > max_chars:
+            return True
+    return False
+
+
+def synthesize(text: str, lang: str | None = None, voice: str | None = None) -> tuple[bytes, int]:
+    """Text → speech with Piper. Returns (wav_bytes, sample_rate). `voice` (a VOICE_CATALOG id, e.g.
+    "en_US-ryan-medium") overrides the global TTS_MODEL default — used to honor a project's chosen
+    voice; omit/None to keep prior behavior. Runs synchronously (call from a threadpool). Written
+    defensively to support the piper API across versions."""
     text = (text or "").strip()
     if not text:
         raise RuntimeError("Empty text for synthesis.")
     import wave
-    voice = _load_tts()
-    sr = int(getattr(getattr(voice, "config", None), "sample_rate", 22050))
+    tts = _load_tts(voice)
+    sr = int(getattr(getattr(tts, "config", None), "sample_rate", 22050))
     buf = io.BytesIO()
 
+    # Only when some sentence is too long: split at sentence/clause boundaries and synthesize each
+    # piece, concatenating the PCM. This fixes the fast/garbled long-paragraph case (esp. Leo) without
+    # touching normal replies — well-punctuated text skips this and takes the unchanged path below.
+    if _needs_segmentation(text) and hasattr(tts, "synthesize"):
+        try:
+            pcm = bytearray()
+            seg_sr, samp_w, chans = sr, 2, 1
+            got = False
+            for seg in _split_for_tts(text):
+                for chunk in tts.synthesize(seg):
+                    data = getattr(chunk, "audio_int16_bytes", None)
+                    if data:
+                        pcm.extend(data)
+                        got = True
+                        seg_sr = int(getattr(chunk, "sample_rate", seg_sr))
+                        samp_w = int(getattr(chunk, "sample_width", samp_w))
+                        chans = int(getattr(chunk, "sample_channels", chans))
+            if got:
+                with wave.open(buf, "wb") as wf:
+                    wf.setnchannels(chans)
+                    wf.setsampwidth(samp_w)
+                    wf.setframerate(seg_sr)
+                    wf.writeframes(bytes(pcm))
+                return buf.getvalue(), seg_sr
+        except Exception:
+            logger.warning("[VOICE] segmented synthesis failed — falling back to whole-text path", exc_info=True)
+            buf = io.BytesIO()
+
     # piper >= 1.3: high-level WAV writer.
-    if hasattr(voice, "synthesize_wav"):
+    if hasattr(tts, "synthesize_wav"):
         with wave.open(buf, "wb") as wf:
-            voice.synthesize_wav(text, wf)
-        return buf.getvalue(), int(getattr(getattr(voice, "config", None), "sample_rate", sr))
+            tts.synthesize_wav(text, wf)
+        return buf.getvalue(), int(getattr(getattr(tts, "config", None), "sample_rate", sr))
 
     # piper ~1.2: stream of raw 16-bit PCM chunks → wrap in a WAV container ourselves.
-    if hasattr(voice, "synthesize_stream_raw"):
+    if hasattr(tts, "synthesize_stream_raw"):
         pcm = bytearray()
-        for chunk in voice.synthesize_stream_raw(text):
+        for chunk in tts.synthesize_stream_raw(text):
             pcm.extend(chunk)
         with wave.open(buf, "wb") as wf:
             wf.setnchannels(1)
@@ -245,5 +367,5 @@ def synthesize(text: str, lang: str | None = None) -> tuple[bytes, int]:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sr)
-        voice.synthesize(text, wf)
+        tts.synthesize(text, wf)
     return buf.getvalue(), sr

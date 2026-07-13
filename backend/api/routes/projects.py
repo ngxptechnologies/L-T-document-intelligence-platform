@@ -36,6 +36,7 @@ class CreateProjectRequest(BaseModel):
     chunk_size: int = 512
     similarity_threshold: float = 0.2
     vector_similarity_weight: float = 0.3
+    voice_id: Optional[str] = None  # Piper voice ID for this project's voice-chat replies (VOICE_CATALOG)
 
 
 class UpdateProjectRequest(BaseModel):
@@ -45,6 +46,7 @@ class UpdateProjectRequest(BaseModel):
     chunk_size: Optional[int] = None
     similarity_threshold: Optional[float] = None
     vector_similarity_weight: Optional[float] = None
+    voice_id: Optional[str] = None
 
 
 def _ready_doc_count(kb_id: str) -> int:
@@ -77,6 +79,7 @@ def _fmt_project(kb) -> dict:
         "token_count": getattr(kb, "token_num", 0),
         "similarity_threshold": getattr(kb, "similarity_threshold", 0.2),
         "vector_similarity_weight": getattr(kb, "vector_similarity_weight", 0.3),
+        "voice_id": getattr(kb, "voice_id", None) or "",
         "created_at": _ts(getattr(kb, "create_time", "")),
         "updated_at": _ts(getattr(kb, "update_time", "")),
     }
@@ -98,6 +101,7 @@ async def create_project(req: CreateProjectRequest, user: AuthUser):
             "parser_config": {"chunk_token_num": req.chunk_size, "delimiter": "\n!?;。！？", "overlapped_percent": 15},
             "similarity_threshold": req.similarity_threshold,
             "vector_similarity_weight": req.vector_similarity_weight,
+            "voice_id": req.voice_id or None,
             "embd_id": settings.active_embedding_ragflow_id,
             "permission": "team",
             "status": "1",

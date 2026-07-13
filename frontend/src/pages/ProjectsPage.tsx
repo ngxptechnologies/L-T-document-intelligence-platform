@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { projectsApi, Project } from '@/api/projects'
 import Layout from '@/components/Layout'
+import VoicePicker, { DEFAULT_VOICE_ID } from '@/components/VoicePicker'
 
 function StatPill({ label, value }: { label: string; value: number }) {
   return (
@@ -180,6 +181,7 @@ export default function ProjectsPage() {
   const [showCreate, setShowCreate] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [voiceId, setVoiceId] = useState(DEFAULT_VOICE_ID)
 
   const { data: projects = [], isLoading } = useQuery({
     queryKey: ['projects'],
@@ -193,6 +195,7 @@ export default function ProjectsPage() {
       setShowCreate(false)
       setName('')
       setDescription('')
+      setVoiceId(DEFAULT_VOICE_ID)
     },
   })
 
@@ -315,7 +318,7 @@ export default function ProjectsPage() {
                 <input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && name.trim() && createMutation.mutate({ name: name.trim(), description })}
+                  onKeyDown={(e) => e.key === 'Enter' && name.trim() && createMutation.mutate({ name: name.trim(), description, voice_id: voiceId })}
                   className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:ring-2 focus:ring-primary-500 focus:border-transparent outline-none"
                   placeholder="e.g. Construction Documents Phase 2"
                   autoFocus
@@ -331,6 +334,10 @@ export default function ProjectsPage() {
                   placeholder="Optional Project Description"
                 />
               </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">Voice-chat voice</label>
+                <VoicePicker value={voiceId} onChange={setVoiceId} />
+              </div>
             </div>
             <div className="flex gap-3 px-6 pb-6">
               <button
@@ -341,7 +348,7 @@ export default function ProjectsPage() {
               </button>
               <button
                 disabled={!name.trim() || createMutation.isPending}
-                onClick={() => createMutation.mutate({ name: name.trim(), description })}
+                onClick={() => createMutation.mutate({ name: name.trim(), description, voice_id: voiceId })}
                 className="flex-1 bg-primary-600 text-white py-2.5 rounded-xl text-sm font-semibold hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shadow-sm"
               >
                 {createMutation.isPending ? (

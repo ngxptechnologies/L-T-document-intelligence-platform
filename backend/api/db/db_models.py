@@ -894,6 +894,7 @@ class Knowledgebase(DataBaseModel):
     mindmap_task_finish_at = DateTimeField(null=True)
 
     status = CharField(max_length=1, null=True, help_text="is it validate(0: wasted, 1: validate)", default="1", index=True)
+    voice_id = CharField(max_length=64, null=True, help_text="Piper voice ID for this project's voice-chat replies (see VOICE_CATALOG); empty falls back to the global TTS_MODEL default")
 
     def __str__(self):
         return self.name
@@ -1759,6 +1760,7 @@ def migrate_db():
     # Migrate system_settings.value from CharField to TextField for longer sandbox configs
     alter_db_column_type(migrator, "system_settings", "value", TextField(null=False, help_text="Configuration value (JSON, string, etc.)"))
     alter_db_add_column(migrator, "document", "content_hash", CharField(max_length=32, null=True, help_text="xxhash128 of document content for change detection", default="", index=True))
+    alter_db_add_column(migrator, "knowledgebase", "voice_id", CharField(max_length=64, null=True, help_text="Piper voice ID for this project's voice-chat replies"))
     update_tenant_llm_to_id_primary_key()
     alter_db_add_column(migrator, "tenant", "tenant_llm_id", IntegerField(null=True, help_text="id in tenant_llm", index=True))
     alter_db_add_column(migrator, "tenant", "tenant_embd_id", IntegerField(null=True, help_text="id in tenant_llm", index=True))

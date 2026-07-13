@@ -27,12 +27,20 @@ _MAX_AUDIO_BYTES = 25 * 1024 * 1024
 class SynthesizeRequest(BaseModel):
     text: str
     lang: str | None = None
+    project_id: str | None = None  # resolves to that project's chosen voice (VOICE_CATALOG id)
 
 
 @router.get("/voice/status")
 async def voice_status(user: AuthUser):
     """Whether voice is available (models installed + enabled). Never loads the models."""
     return voice_service.status()
+
+
+@router.get("/voice/catalog")
+async def voice_catalog(user: AuthUser):
+    """Curated list of selectable voices for project voice-customization (each flagged whether it's
+    actually installed on this server)."""
+    return {"voices": voice_service.voice_catalog()}
 
 
 @router.post("/voice/transcribe")
@@ -62,8 +70,17 @@ async def voice_synthesize(req: SynthesizeRequest, user: AuthUser):
         raise HTTPException(status_code=503, detail=st.get("reason") or "Voice is not available.")
     if not (req.text or "").strip():
         raise HTTPException(status_code=400, detail="Empty text.")
+    voice_id = None
+    if req.project_id:
+        try:
+            from api.db.services.knowledgebase_service import KnowledgebaseService
+            ok, kb = KnowledgebaseService.get_by_id(req.project_id)
+            if ok and kb and str(kb.tenant_id) == user.tenant_id:
+                voice_id = getattr(kb, "voice_id", None) or None
+        except Exception:
+            voice_id = None
     try:
-        wav_bytes, _sr = await run_in_threadpool(voice_service.synthesize, req.text, req.lang)
+        wav_bytes, _sr = await run_in_threadpool(voice_service.synthesize, req.text, req.lang, voice_id)
     except Exception as e:
         logger.warning("[VOICE] synthesize failed: %s", e)
         raise HTTPException(status_code=500, detail=f"Speech synthesis failed: {e}")

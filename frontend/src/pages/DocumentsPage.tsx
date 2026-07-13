@@ -2,8 +2,10 @@ import { useRef, useState, useCallback, DragEvent, Fragment } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { documentsApi, Document } from '@/api/documents'
+import { projectsApi } from '@/api/projects'
 import { getErrorMessage } from '@/api/client'
 import Layout from '@/components/Layout'
+import VoicePicker, { DEFAULT_VOICE_ID } from '@/components/VoicePicker'
 
 // Codes match common/constants.py TaskStatus (StrEnum) exactly:
 // UNSTART="0", RUNNING="1", CANCEL="2", DONE="3", FAIL="4".
@@ -116,6 +118,16 @@ export default function DocumentsPage() {
       const hasActive = data?.some((d) => ['0', '1', 'pending', 'running'].includes(d.status))
       return hasActive ? 3000 : false
     },
+  })
+
+  const { data: project } = useQuery({
+    queryKey: ['project', projectId],
+    queryFn: () => projectsApi.get(projectId!),
+  })
+
+  const voiceMutation = useMutation({
+    mutationFn: (voice_id: string) => projectsApi.update(projectId!, { voice_id }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['project', projectId] }),
   })
 
   const deleteMutation = useMutation({
@@ -425,6 +437,21 @@ export default function DocumentsPage() {
           </div>
         </>
       )}
+
+      {/* Voice-chat voice — per-project selection, changeable any time */}
+      <div className="mt-6 bg-white rounded-2xl border border-slate-200 shadow-card p-5 animate-fade-in">
+        <h3 className="text-sm font-semibold text-slate-800">Voice-chat voice</h3>
+        <p className="text-xs text-slate-400 mt-0.5 mb-4">
+          Choose the voice used when this project speaks its chat replies aloud. Tap ▶ to preview.
+        </p>
+        <VoicePicker
+          value={project?.voice_id || DEFAULT_VOICE_ID}
+          onChange={(voice_id) => voiceMutation.mutate(voice_id)}
+        />
+        {voiceMutation.isPending && (
+          <p className="text-xs text-primary-600 mt-3">Saving…</p>
+        )}
+      </div>
     </Layout>
   )
 }

@@ -349,7 +349,7 @@ export default function ChatPage() {
         .replace(/\s+/g, ' ')
         .trim()
       if (!clean) { setSpeaking(false); return }
-      const blob = await voiceApi.synthesize(clean)
+      const blob = await voiceApi.synthesize(clean, undefined, projectId)
       const url = URL.createObjectURL(blob)
       const audio = new Audio(url)
       ttsAudioRef.current = audio

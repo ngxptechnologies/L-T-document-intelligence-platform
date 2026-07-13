@@ -76,7 +76,22 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         mkdir -p "$PIPER_DATA_DIR" && \
         PV=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium && \
         curl -fsSL -o "$PIPER_DATA_DIR/en_US-lessac-medium.onnx"      "$PV/en_US-lessac-medium.onnx" && \
-        curl -fsSL -o "$PIPER_DATA_DIR/en_US-lessac-medium.onnx.json" "$PV/en_US-lessac-medium.onnx.json" ; \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_US-lessac-medium.onnx.json" "$PV/en_US-lessac-medium.onnx.json" && \
+        # Curated per-project voice picker (see api/services/voice_service.py VOICE_CATALOG):
+        # Leo (en_US-ryan-medium, male), Noah (en_GB-alan-medium, male), Aira (en_US-lessac-high,
+        # female), Eva (en_GB-cori-medium, female).
+        RYAN=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/medium && \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_US-ryan-medium.onnx"      "$RYAN/en_US-ryan-medium.onnx" && \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_US-ryan-medium.onnx.json" "$RYAN/en_US-ryan-medium.onnx.json" && \
+        ALAN=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alan/medium && \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_GB-alan-medium.onnx"      "$ALAN/en_GB-alan-medium.onnx" && \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_GB-alan-medium.onnx.json" "$ALAN/en_GB-alan-medium.onnx.json" && \
+        LESSAC_HIGH=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/high && \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_US-lessac-high.onnx"      "$LESSAC_HIGH/en_US-lessac-high.onnx" && \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_US-lessac-high.onnx.json" "$LESSAC_HIGH/en_US-lessac-high.onnx.json" && \
+        CORI=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/cori/medium && \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_GB-cori-medium.onnx"      "$CORI/en_GB-cori-medium.onnx" && \
+        curl -fsSL -o "$PIPER_DATA_DIR/en_GB-cori-medium.onnx.json" "$CORI/en_GB-cori-medium.onnx.json" ; \
     else \
         echo "Skipping voice deps (build with --build-arg INSTALL_VOICE=true to enable voice)"; \
     fi

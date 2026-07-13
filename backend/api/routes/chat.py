@@ -151,10 +151,19 @@ _INTENT_ROUTER_PROMPT = (
     "than one passage: summaries/overviews ('what is this about', 'summarize the files'), and "
     "comparison/ranking/counting/exhaustive-listing over many records. False for a normal question "
     "answerable from one or a few passages.\n\n"
-    "4) wants_file_list — true ONLY when the user asks about the IDENTITY of the uploaded files "
-    "themselves: which files exist, their NAMES, or HOW MANY files there are. It is FALSE when they ask "
-    "about the CONTENT of the files — 'summarize the files', 'tell me about the files', 'what do the "
-    "documents cover' are CONTENT requests (needs_broad_context), NOT file-list requests.\n\n"
+    "4) wants_file_list — true ONLY when the user asks PURELY about the IDENTITY of the uploaded files "
+    "themselves and NOTHING about their content: which files exist, their NAMES, or HOW MANY files there "
+    "are. It is FALSE when they ask about the CONTENT of the files — 'summarize the files', 'tell me "
+    "about the files', 'what do the documents cover' are CONTENT requests (needs_broad_context), NOT "
+    "file-list requests.\n"
+    "   CONTENT ALWAYS WINS OVER IDENTITY: if the SAME message asks for BOTH the file list/count AND any "
+    "content (a summary, details, sections, an explanation, 'what are the things', 'what's inside') — "
+    "e.g. 'which files are uploaded, and give a full summary of them' or 'what files are here? I want "
+    "full details, sections, and explanations' — this is a CONTENT request. Set wants_file_list=false and "
+    "needs_broad_context=true, and write retrieval_query so it asks for BOTH parts (e.g. 'List the "
+    "uploaded files and give a full summary of each, covering its sections and key points'). The content "
+    "answer will name the files as it summarizes them, so BOTH parts get answered — never short-circuit a "
+    "content request to a names-only reply.\n\n"
     "5) needs_agent — true ONLY when answering needs MULTIPLE dependent steps or real computation that a "
     "single retrieval pass cannot do. Ask yourself what a person would DO: just read a passage (false), "
     "or gather specific values and then calculate/compare/verify (true)? True for: superlatives over "
@@ -228,6 +237,14 @@ _INTENT_ROUTER_PROMPT = (
     'User: "which files are uploaded?" → '
     '{"is_greeting":false,"reply":"","retrieval_query":"","needs_broad_context":false,'
     '"wants_file_list":true,"needs_agent":false,"scope_files":[]}\n'
+    'User: "Which of the files are currently uploaded here, and also give the full summary about those files." '
+    '→ {"is_greeting":false,"reply":"","retrieval_query":"List the uploaded files and give a full summary of '
+    'each file, covering its main sections and key points","needs_broad_context":true,"wants_file_list":false,'
+    '"needs_agent":false,"scope_files":[]}\n'
+    'User: "Which files are uploaded here? I want full details — what are the things, what sections are there? '
+    'I want a full explanation of those files." → {"is_greeting":false,"reply":"","retrieval_query":"List the '
+    'uploaded files and give a detailed explanation of each, covering all their sections and the key points '
+    'in each section","needs_broad_context":true,"wants_file_list":false,"needs_agent":false,"scope_files":[]}\n'
     'User: "hello" → {"is_greeting":true,"reply":"Hi there! I\'m the L&T Files Assistant — happy to help. '
     'Ask me anything about your uploaded project documents.","retrieval_query":"","needs_broad_context":false,'
     '"wants_file_list":false,"needs_agent":false,"scope_files":[]}\n'

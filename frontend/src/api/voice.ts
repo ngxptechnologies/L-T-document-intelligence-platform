@@ -25,8 +25,10 @@ export const voiceApi = {
   },
 
   // Text → speech. Returns a WAV Blob (playable via an <audio> element / object URL).
-  synthesize: (text: string, lang?: string) =>
+  // `projectId`, when given, resolves to that project's chosen voice (falls back to the
+  // global default if the project has none set).
+  synthesize: (text: string, lang?: string, projectId?: string) =>
     api
-      .post('/voice/synthesize', { text, lang }, { responseType: 'blob' })
+      .post('/voice/synthesize', { text, lang, project_id: projectId }, { responseType: 'blob' })
       .then((r) => r.data as Blob),
 }
